@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GAM — Game Asset Manager</title>
+<link rel="stylesheet" href="style.css">
+<!-- theme must apply before first paint: keep in <head>, before body -->
+<script src="js/theme.js"></script>
+</head>
+<body>
+<div id="site-banner">
+  <span class="site-banner-left">
+    <img class="site-banner-logo" src="https://www.beacondark.com/assets/favicon.ico" alt="Beacondark" width="18" height="18">
+    <span>Game Asset Manager by <a href="https://www.beacondark.com" target="_blank" rel="noopener">Beacondark</a></span>
+  </span>
+  <span id="site-banner-title" role="status"></span>
+  <a class="kofi-btn" href="https://ko-fi.com/beacondark" target="_blank" rel="noopener">Support on Ko-fi</a>
+</div>
+
+<!-- login gate -->
+<section id="login-view" class="center-card hidden">
+  <div class="card">
+    <h1>GAM</h1>
+    <p class="sub">Game Asset Manager</p>
+    <form id="login-form">
+      <input id="user-input" type="text" placeholder="username" autocomplete="username" required>
+      <input id="pass-input" type="password" placeholder="password" autocomplete="current-password" required>
+      <button type="submit">Sign in</button>
+      <p id="login-error" class="error hidden"></p>
+    </form>
+  </div>
+</section>
+
+<!-- app shell -->
+<section id="app-view" class="hidden">
+  <!-- PLAN §39: full-width flag while a Tailscale tunnel is live -->
+  <div id="remote-banner" class="hidden" role="status"></div>
+  <header id="topbar">
+    <span class="brand">GAM</span>
+    <nav id="tab-nav"></nav>
+    <button id="new-tab-btn" class="ghost plus" data-perm="library.write" title="New tab">+ tab</button>
+    <span class="vsep"></span>
+    <span class="util-wrap">
+      <button id="utilities-btn" class="ghost" aria-haspopup="menu"
+              aria-expanded="false">Utilities ▾</button>
+      <div id="utilities-menu" class="card hidden" role="menu">
+        <button class="screen-btn util-item" data-screen="capabilities">Capabilities</button>
+        <button class="screen-btn util-item" data-screen="values">Values</button>
+        <button class="screen-btn util-item" data-screen="links">Links</button>
+        <button class="screen-btn util-item" data-screen="export">Export</button>
+        <button class="screen-btn util-item" data-screen="settings">Settings</button>
+        <button class="screen-btn util-item" data-screen="jobs">Jobs</button>
+      </div>
+    </span>
+    <button class="screen-btn" data-screen="wiki">Manual</button>
+    <div class="spacer"></div>
+    <span id="who" class="dim" title="signed-in account"></span>
+    <button id="logout-btn" class="ghost">Sign out</button>
+  </header>
+
+  <!-- §33: the seeded admin still runs on the default credentials -->
+  <div id="cred-banner" class="hidden">
+    ⚠ This account still uses the bootstrap <code>gam</code>/<code>gam</code>
+    credentials. Set a real username and password.
+    <button id="cred-set-pw" class="ghost">Change password</button>
+    <span class="dim">Renaming the account is on Settings → Users.</span>
+  </div>
+
+  <div id="screen-tabs">
+  <div id="subnav-row">
+    <nav id="subtab-nav"></nav>
+    <button id="new-subtab-btn" class="ghost plus" data-perm="library.write" title="New subtab">+ subtab</button>
+  </div>
+
+  <main id="content">
+    <div id="empty-state" class="card hidden">
+      <h2>No tabs yet</h2>
+      <p data-perm="library.write">Create your first tab with <b>+ tab</b>. Tabs are organizational;
+         the subtab kind you then pick decides the asset editor:
+         <b>image</b> (art pipeline), <b>text</b> (freeform docs),
+         <b>blank</b> (event-style records), <b>floorplan</b> (cell maps).
+         Subtab folders are created in <code>library/</code> when the subtab is.</p>
+    </div>
+
+    <div id="no-subtabs" class="card hidden">
+      <h2 id="no-subtabs-title">This tab has no subtabs yet</h2>
+      <p class="dim">Pick what kind of content this section holds. The kind
+         decides the asset layout; capabilities are added per asset later.</p>
+      <div class="row" data-perm="library.write">
+        <button class="plus" id="new-sub-image">+ image subtab</button>
+        <button class="plus" id="new-sub-text">+ text subtab</button>
+        <button class="plus" id="new-sub-blank">+ blank subtab</button>
+        <button class="plus" id="new-sub-floorplan">+ floorplan subtab</button>
+      </div>
+    </div>
+
+    <div id="asset-toolbar" class="hidden">
+      <form id="new-asset-form" data-perm="library.write">
+        <input id="new-asset-name" placeholder="new asset name" maxlength="120" required>
+        <button type="submit">+ asset</button>
+      </form>
+      <div class="spacer"></div>
+      <span id="toolbar-info" class="dim"></span>
+    </div>
+    <div id="asset-list"></div>
+  </main>
+  </div><!-- /screen-tabs -->
+
+  <main id="screen-capabilities" class="screen hidden"></main>
+  <main id="screen-values" class="screen hidden"></main>
+  <main id="screen-links" class="screen hidden"></main>
+  <main id="screen-export" class="screen hidden"></main>
+  <main id="screen-settings" class="screen hidden"></main>
+  <main id="screen-jobs" class="screen hidden"></main>
+  <main id="screen-wiki" class="screen hidden"></main>
+</section>
+
+<!-- generic modal -->
+<div id="modal-backdrop" class="hidden">
+  <div class="card modal">
+    <div id="modal-body"></div>
+  </div>
+</div>
+
+<!-- row template: collapsed shows name + description; expanded edits inline -->
+<template id="asset-row-tpl">
+  <div class="asset-row">
+    <div class="row-head">
+      <button class="twist" aria-label="expand">&#9656;</button>
+      <span class="row-thumb" title="open files"></span>
+      <input class="a-name" spellcheck="false">
+      <input class="a-desc" placeholder="description">
+      <label class="chip done-chip" title="mark reviewed"><input type="checkbox" class="a-done"> <span class="done-lbl">done</span></label>
+      <span class="chip kind-chip"></span>
+      <span class="spacer"></span>
+      <span class="row-msg dim"></span>
+      <button class="mv up" data-perm="library.write" title="move up">&#9650;</button>
+      <button class="mv down" data-perm="library.write" title="move down">&#9660;</button>
+    </div>
+    <div class="row-body hidden">
+      <div class="field-grid">
+        <label>target width <input type="number" class="a-tw" min="1" max="16384" placeholder="native"></label>
+        <label>target height <input type="number" class="a-th" min="1" max="16384" placeholder="native"></label>
+        <label>move to subtab
+          <select class="a-move"><option value="">—</option></select>
+        </label>
+      </div>
+      <div class="files-zone"></div>
+      <div class="links-zone"></div>
+      <div class="caps-zone"></div>
+      <button class="danger a-delete" data-perm="library.delete">Delete asset</button>
+    </div>
+  </div>
+</template>
+
+<!-- gallery drawer -->
+<aside id="drawer" class="hidden"></aside>
+
+<script src="js/floorplan.js"></script>
+<script src="js/app.js"></script>
+<script src="js/forms.js"></script>
+<script src="js/anim.js"></script>
+<script src="js/caps.js"></script>
+<script src="js/jobs.js"></script>
+<script src="js/rules.js"></script>
+<script src="js/vocab.js"></script>
+<script src="js/links.js"></script>
+<script src="js/export.js"></script>
+<script src="js/settings.js"></script>
+<script src="js/users.js"></script>
+<script src="js/marked.min.js"></script>
+<script src="js/wiki.js"></script>
+</body>
+</html>

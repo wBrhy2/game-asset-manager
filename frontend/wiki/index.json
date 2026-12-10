@@ -1,0 +1,23 @@
+[
+  {"group": "Getting started", "pages": [
+    {"slug": "overview",     "file": "overview.md",     "title": "Overview"},
+    {"slug": "concepts",     "file": "concepts.md",     "title": "Core concepts"}
+  ]},
+  {"group": "Under the hood", "pages": [
+    {"slug": "storage",      "file": "storage.md",      "title": "On-disk layout"},
+    {"slug": "db-schema",    "file": "db-schema.md",    "title": "Database schema"},
+    {"slug": "json-outputs", "file": "json-outputs.md", "title": "JSON structures"}
+  ]},
+  {"group": "Protocols", "pages": [
+    {"slug": "api",          "file": "api.md",          "title": "API protocol"},
+    {"slug": "scripts",      "file": "scripts.md",      "title": "Script runners"},
+    {"slug": "mcp",          "file": "mcp.md",          "title": "MCP protocol"}
+  ]},
+  {"group": "Operations", "pages": [
+    {"slug": "ops",          "file": "ops.md",          "title": "Running & ops"}
+  ]},
+  {"group": "About", "pages": [
+    {"slug": "license",      "file": "license.md",      "title": "License"},
+    {"slug": "about",        "file": "about.md",        "title": "About Beacon Dark"}
+  ]}
+]

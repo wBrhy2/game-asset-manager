@@ -1,0 +1,12 @@
+# runtime state (never commit)
+data/
+library/
+output/
+.env
+
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+app/tests/_runtime/
+app/runner/jobs/

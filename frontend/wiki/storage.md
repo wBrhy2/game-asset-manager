@@ -1,0 +1,131 @@
+# On-disk layout
+
+Two bind folders hold all durable data. Both stay readable without the
+database, which is the point: the DB is an index, the filesystem is the
+archive.
+
+```
+gam/                      # the project folder (git clone)
+├── docker-compose.yml    # the product: app + db + mdns + remote-init +
+│                         #   tailscale sidecar, pulls the CI image
+├── remote/               # sidecar payload baked into the image:
+│                         #   gam-tailscale-entry.sh + tailscale-serve.json
+├── Dockerfile
+├── library/              # BIND-MOUNTED: every uploaded image
+│   ├── .deleted/...      # trash (nothing vanishes)
+│   ├── _invalid/...      # rebuild quarantine (offender files)
+│   └── <tab-name>/
+│       └── <subtab-name>/      # folders created when the subtab is
+│           ├── finals/<asset-name>.png           # working copy
+│           ├── finals/<asset-name>-v1.png        #   ...-vN: replaced uploads
+│           ├── originals/<asset-name>.<origext>  # untouched latest upload
+│           ├── originals/<asset-name>-v1.<origext>  # archived originals of replacements
+│           ├── refs/<asset-name>/<nn>-<stem>.png # reference images
+│           ├── previews/<asset>-<valueid8>-script.png  # generated, disposable
+│           └── manifest.json                     # FULL subtab mirror
+├── output/               # exports (staged, see below)
+├── data/postgres/        # DB files; backup = copy this folder
+├── data/tailscale/       # sidecar-private state
+├── data/runtime/remote/  # status.json, needs-login.txt, gate.txt read by app
+├── app/                  # API source + migrations + runner + tests
+├── frontend/             # zero-build shell (js/, wiki/)
+└── docs/                 # SCHEMA.md
+```
+
+## Rules that make the layout dependable
+
+- **Folder names are tab/subtab names; file names are asset names.**
+  Typed names are stored lowercase_underscore, so folders and
+  files carry that form too - no spaces ever reach the disk layout.
+  Renaming anything moves the corresponding path in the same DB
+  transaction (advisory lock per name, rollback-move on commit failure).
+- **Uploaded filenames never become paths.** References land as
+  `<nn>-<upload-stem>.png` (working copies are always PNG), where `nn` is
+  the per-asset ordinal and the stem is sanitized. The typed name is what
+  appears in `finals/` and at export.
+- **Two-copy uploads.** The untouched original archives to `originals/`
+  first (fail-abort before the working copy is touched); the processed
+  working copy lands in `finals/` and is always PNG.
+- **Replacements are versioned, never destructive.** Re-uploading a
+  final (or adopting a preview) renames the slot's current working copy and
+  original to `<name>-v1.<ext>`, then `-v2`, ... beside the canonical files.
+  The DB, manifests, exports and refs only ever reference the versionless
+  name; the `-vN` trail is on-disk history. Renaming the asset moves the
+  trail; deleting the file row trashes it with the slot. The asset row's
+  version strip shows it and can restore any version back.
+- **Previews are disposable.** Runner jobs write `previews/`; they are
+  regenerated freely and only "adopt as final" copies one into `finals/`
+  (the existing final + original pair is version-archived).
+- **Nothing vanishes.** Deleted asset/subtab/tab paths move to
+  `library/.deleted/<label>-<timestamp>/`. Names can't start with `.` by
+  validation, so trash never collides with a tab.
+- Path cap: a derived library path may not exceed 200 characters.
+
+## Tabs create nothing on disk
+
+Since the increment, creating a tab makes no subtab and no folders.
+`library/<tab>/<subtab>/...` appears when the subtab is created. This
+also means a half-entered tab name never leaves an empty directory behind.
+
+## `output/` (the export target)
+
+```
+output/
+├── assets/<tab>/<subtab>/<name>.png    # finals, resized to target when set
+├── refs/<tab>/<subtab>/<name>/...      # optional (include_refs)
+├── previews/<tab>/<subtab>/<name>/...  # optional (include_previews)
+├── text/<tab>/<subtab>/<name>.json     # text bodies + entries + field payloads
+├── floorplans/<tab>/<subtab>/<name>.json  # cell maps (JSON always)
+├── floorplans/gam_floorplan.gd        # the ONE generic runtime importer
+├── animations.json                     # approved strips + clips registry
+├── db-dump.json                        # optional full relational dump
+├── manifest.json                       # record of exactly what was written
+├── .staging/<stamp>/                   # in-flight export (removed after swap)
+└── .archive/<stamp>/                   # replaced / pruned previous versions
+```
+
+The pipeline (preflight → staging → diff → atomic swap) is described in
+[JSON structures](json-outputs.md). A divergence guard refuses to
+overwrite output files that were hand-edited since the last run, and
+replaced files move to `.archive/` instead of being deleted.
+
+## The recovery guarantee (implemented)
+
+Every subtab folder carries a `manifest.json`: a complete mirror of its DB
+state (assets with descriptions/done/targets and sort order, file metadata
+with sizes and hashes, capability payloads, floorplan maps - dimensions,
+types by name, cells, edges, in-cell placements - and the definitions of
+any custom capability types in use). API writes are
+rewritten **atomically after every committed mutation** by the handler that
+made the change, so a successful request always means a fresh mirror.
+
+Mirror rules:
+
+- **No uuids.** Names are the on-disk identity; `synced_at` is the only
+  volatile field. This is what lets the rebuild prove itself: wipe the DB,
+  rebuild, and the mirrors come back byte-equal. It also covers capability
+  payloads: a `file_ref` `{"file_id": uuid}` is rewritten to the stable
+  `{"file_path": "<library-relative path>"}`, and an `obj_ref`
+  `{"obj_id": uuid}` to `{"obj_path": "Tab[/Sub[/asset]]"}`,
+  so the new id is re-derived at rebuild time and no uuid leaks into the
+  mirror. Floorplan content follows the same rule: object types and linked
+  assets appear as names/name paths, never ids. Portal pairs are
+  mirrored by partner name too.
+- Custom capability types used inside the subtab are embedded (`types`),
+  including the subtab's own entry type; built-ins are referenced by
+  `builtin_key` since migrations reseed them.
+- Renames and moves re-sync both endpoints; deleting a subtab moves its
+  mirror into `.deleted/` with the folder.
+
+Recovery tooling (Settings screen, admin API):
+
+| | |
+|---|---|
+| `GET /api/admin/integrity` | read-only audit: dead links, strays, drift, size/sha, dangling `file_ref` / `obj_ref` targets, plus `manifest_missing` / `manifest_invalid` / `manifest_stale` |
+| `POST /api/admin/manifests/sync-all` | re-mirror every subtab (adopts pre-M6 libraries, repairs write gaps) |
+| `POST /api/admin/rebuild` | **DB ← disk**: adopt the library as truth (queued `rebuild` job); recreates tabs/subtabs/assets/files/capabilities + missing custom types from the mirrors, infers folders that have no mirror, quarantines offenders to `library/_invalid/` (never deletes), reports orphan DB rows |
+
+Because text bodies and entries live only in the DB and these mirrors, the
+mirror IS the archive for non-image data: losing `data/postgres/` costs a
+rebuild, not the library. The `_invalid/` and `.deleted/` folders are
+excluded from strays by design.

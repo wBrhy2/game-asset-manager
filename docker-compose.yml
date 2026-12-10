@@ -1,0 +1,163 @@
+name: gam
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: gam
+      POSTGRES_USER: gam
+      POSTGRES_PASSWORD: gam-local-db-pass
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gam -d gam"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    # The app image is built and pushed to this registry path by GitLab CI.
+    # This compose file never builds it.
+    #   docker compose up -d          # start (pulls once, when not cached)
+    #   docker compose pull && up -d  # update to the newest CI build
+    # To pin a specific build, change the tag below to the short-sha tag CI
+    # pushes (e.g. :abc1234).
+    image: ghcr.io/wbrhy2/game-asset-manager:main
+    pull_policy: missing
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8420:8420"
+    environment:
+      # Sign-in is gam/gam by default. Add GAM_USER / GAM_PASSWORD lines here
+      # to change them.
+      GAM_LIBRARY_ROOT: /srv/gam/library
+      GAM_OUTPUT_ROOT: /srv/gam/output
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: gam
+      DB_USER: gam
+      DB_PASSWORD: gam-local-db-pass
+      # mDNS advertisement (PLAN §23): the mdns service below (same image,
+      # host network) announces this instance as "GAM-<stack name>" at
+      # "gam-<stack name>.local". COMPOSE_PROJECT_NAME is the stack name
+      # you spun up (OMV Compose / docker compose set it). The app reads
+      # these only to report its name/URL in /api/meta; it does not bind
+      # multicast itself (the bridge cannot reach the LAN). Keep
+      # GAM_MDNS_PORT in sync with the host side of the mapping below.
+      # Set GAM_MDNS=off to disable; GAM_MDNS_ROLE=self to announce from
+      # the app instead (single-container host-network installs).
+      GAM_NAME: ${COMPOSE_PROJECT_NAME:-gam}
+      GAM_MDNS_PORT: "8420"      # keep in sync with the literal mapping
+    volumes:
+      # The library is a plain folder so files survive any DB loss.
+      - ./library:/srv/gam/library
+      - ./output:/srv/gam/output
+      # runtime scratch (Godot canary renders, etc.), easy to inspect from the host
+      - ./data/runtime:/srv/gam/data
+
+  # The LAN name-announcer (PLAN §23): same image, host networking, no
+  # volumes, one command. mDNS is link-local multicast and a bridge
+  # container's announcements never cross to the LAN, so this companion
+  # owns the advertisement that makes "gam-<stack name>.local" resolvable
+  # on any Docker host with zero host configuration. It binds the
+  # default-route LAN interface (not every docker bridge, which would
+  # exhaust the kernel's IGMP membership limit). Remove this service (or
+  # GAM_MDNS=off) to disable it; nothing else in the stack depends on it.
+  mdns:
+    image: ghcr.io/wbrhy2/game-asset-manager:main
+    pull_policy: missing
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      - app
+    # the image keeps the package under app/ (uvicorn uses --app-dir);
+    # -m needs it on the path
+    working_dir: /srv/gam/app
+    environment:
+      GAM_NAME: ${COMPOSE_PROJECT_NAME:-gam}
+      GAM_MDNS_PORT: "8420"      # keep in sync with app's published port
+    command: ["python", "-m", "gam.mdns"]
+
+  # PLAN §38: product payload for the sidecar. The entry script and serve
+  # config live in the image (Dockerfile COPY), and this one-shot service
+  # writes them into a named volume. A pasted YAML therefore works on any
+  # host with no ./remote folder to prepare first. The tailscale service
+  # cannot start until this succeeds.
+  remote-init:
+    image: ghcr.io/wbrhy2/game-asset-manager:main
+    pull_policy: missing
+    restart: "no"
+    command: ["/bin/sh", "-c", "mkdir -p /opt/gam/remote && cp /srv/gam/remote/gam-tailscale-entry.sh /srv/gam/remote/tailscale-serve.json /opt/gam/remote/"]
+    volumes:
+      - remoteconf:/opt/gam/remote
+
+  # Optional collaborator access (PLAN §34/§35/§38/§39). The service is
+  # part of every normal `up`, but it creates no tunnel until two consents
+  # exist: every account password is real (§33 must_change cleared) and an
+  # admin turned on Settings -> Remote access. The wrapper is a resident
+  # supervisor: with either consent missing it writes a short reason and
+  # waits, so nothing dials tailscale.com. The moment both hold it starts
+  # the tunnel, and the moment either is withdrawn it runs
+  # `tailscale logout` and stops. There is no restart step and no host file
+  # to create. Bring your own tailnet - GAM ships no keys and hosts
+  # nothing. Wizard path: flip the switch and the Settings card shows the
+  # one-time Tailscale login link. Headless path: also set
+  # TS_AUTHKEY=tsauth-... in the environment to skip the browser step. The
+  # wrapper runs the stock binary with userspace networking (no
+  # /dev/net/tun, no added capabilities), enrolls once as "gam-<stack>"
+  # into ./data/tailscale, and mirrors state into ./data/runtime/remote for
+  # the app to read (the app never touches the key or the tunnel itself).
+  # Network isolation (PLAN §37): the sidecar joins ONLY the "remote"
+  # network, never the default one. It proxies to the app through the
+  # host-gateway address (the already-published 8420), so no container
+  # that shares a network with app or db can reach the sidecar, and code
+  # run by capability scripts inside the app gets no route, no DNS name
+  # and no SOCKS proxy on the tunnel. The serve proxy target
+  # (remote/tailscale-serve.json) uses host.docker.internal:8420 - if you
+  # relocate the app's published port, edit that file to match, like the
+  # GAM_MDNS_PORT sync above. `tailscale serve` proxies to your tailnet
+  # over TLS at https://gam-<stack>.<tailnet>.ts.net. No host port is
+  # published and Funnel (public internet) is pinned off in
+  # remote/tailscale-serve.json. Everyone through the tunnel faces the
+  # same app sign-in and permission checks as LAN colleagues - tailnet
+  # membership is only the outer gate.
+  tailscale:
+    image: tailscale/tailscale:stable
+    pull_policy: missing
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_started
+      remote-init:
+        condition: service_completed_successfully
+    networks:
+      - remote
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: ["/bin/sh", "/opt/gam/remote/gam-tailscale-entry.sh"]
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_HOSTNAME: gam-${COMPOSE_PROJECT_NAME:-gam}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /opt/gam/remote/tailscale-serve.json
+      GAM_REMOTE_REPORT: /opt/gam/runtime/remote
+    volumes:
+      - ./data/tailscale:/var/lib/tailscale
+      - remoteconf:/opt/gam/remote:ro
+      - ./data/runtime:/opt/gam/runtime
+
+volumes:
+  # PLAN §38: the init service fills this from the image, the sidecar
+  # mounts it read-only. No host folder to prepare, no app access.
+  remoteconf:
+
+networks:
+  # dedicated lane for the sidecar (§37): tailscale only, so the tunnel
+  # is reachable by nobody inside the stack, and the tunnel reaches the
+  # stack only through the host-published port
+  remote:

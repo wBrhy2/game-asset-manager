@@ -1,0 +1,291 @@
+"""Upload engine: the two-copy rule (docs/PLAN.md §4.4) and the
+non-destructive replacement rule (docs/PLAN.md §31).
+
+Order of writes is contractual: decode-test → version-archive whatever the
+slot currently holds (rename to `<name>-vN.*`, fail aborts everything) →
+write processed WORKING copy (atomic replace) → insert/update the files row.
+The working copy is normalized to PNG; the original keeps the uploaded
+format/bytes forever. The DB always references the versionless canonical
+paths; the vN siblings on disk are the work-progress archive.
+"""
+import hashlib
+import io
+import os
+import re
+import unicodedata
+from pathlib import Path
+
+from PIL import Image, ImageOps
+
+from . import config, fsstore
+
+# input content types accepted (working copy is always .png)
+ACCEPTED = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp",
+            "image/gif": ".gif", "image/x-icon": ".ico", "image/bmp": ".bmp"}
+TRANSPOSES = {
+    "rot90": Image.ROTATE_90, "rot270": Image.ROTATE_270, "rot180": Image.ROTATE_180,
+    "mirrorH": Image.FLIP_LEFT_RIGHT, "mirrorV": Image.FLIP_TOP_BOTTOM,
+}
+
+
+class UploadError(Exception):
+    def __init__(self, code: str, message: str):
+        self.code, self.message = code, message
+        super().__init__(message)
+
+
+def _stem(filename: str) -> str:
+    """Sanitized, NFC-normalized basename of the uploaded file (no extension)."""
+    base = Path(filename).name.rsplit(".", 1)[0]
+    base = unicodedata.normalize("NFC", base)
+    base = re.sub(r"[^0-9A-Za-z _.-]", "", base).strip(" .")[:40]
+    return base or "ref"
+
+
+def orig_ext_for(filename: str, content_type: str) -> str:
+    guess = Path(filename).suffix.lower()
+    if guess in ACCEPTED.values():
+        return guess
+    if content_type in ACCEPTED:
+        return ACCEPTED[content_type]
+    raise UploadError("unsupported_type", f"unsupported image type: {content_type or guess or 'unknown'}")
+
+
+def _process(img: Image.Image, policy: dict) -> bytes:
+    """Apply the subtab processing policy and serialize the working PNG."""
+    if policy.get("quantize"):
+        rgba = img.convert("RGBA").quantize(colors=int(policy.get("colors", 32)),
+                                            dither=Image.Dither.NONE if not policy.get("dither") else Image.Dither.FLOYDSTEINBERG)
+        img = rgba
+        buf = io.BytesIO()
+        img.save(buf, "PNG", optimize=True)
+        return buf.getvalue()
+    conv = img if img.mode in ("RGB", "RGBA", "L", "P") else img.convert("RGBA")
+    buf = io.BytesIO()
+    conv.save(buf, "PNG", optimize=True)
+    return buf.getvalue()
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def archive_current(tab: str, sub: str, name: str,
+                    retire=()) -> list[tuple[str, str]]:
+    """Version-archive everything the final slot currently holds (PLAN §31):
+    finals/<name>.png plus originals/<name>.* plus any extra `retire` rel
+    paths (legacy `-replaced-` originals). Each file is RENAMED to
+    `<name>-vN<ext>` in place, one shared N for the whole pair, bumped until
+    every destination is free (a tracked sibling asset named `<name>-v1`
+    holds that slot — collision check is on-disk existence). Returns the
+    (old_rel, new_rel) moves for undo; a no-op when the slot is empty."""
+    d = fsstore.subtab_dir(tab, sub)
+    finals, origs = d / "finals", d / "originals"
+    current: list[Path] = []
+    wc = finals / f"{name}.png"
+    if wc.is_file():
+        current.append(wc)
+    if origs.is_dir():
+        current.extend(sorted(origs.glob(f"{name}.*")))
+    for rel in retire:
+        if not rel:
+            continue
+        p = fsstore.resolve(rel)
+        if p.is_file() and p not in current:
+            current.append(p)
+    if not current:
+        return []
+    n = 1
+    while any((p.parent / f"{name}-v{n}{p.suffix}").exists() for p in current):
+        n += 1
+    done: list[tuple[str, str]] = []
+    root = config.LIBRARY_ROOT
+    for p in current:
+        dst = p.parent / f"{name}-v{n}{p.suffix}"
+        os.rename(p, dst)
+        done.append((str(p.relative_to(root)), str(dst.relative_to(root))))
+    return done
+
+
+def undo_replacement(moved: list[tuple[str, str]], canonical: list[str]) -> None:
+    """Best-effort rewind of a replacement whose DB write failed: the new
+    canonical bytes go to .deleted/ (never overwritten away), the archives
+    rename back (same fs-undo spirit as asset renames)."""
+    for rel in canonical:
+        p = fsstore.resolve(rel)
+        if p.is_file():
+            fsstore.trash_paths([p], "replaced-abort")
+    for old_rel, new_rel in reversed(moved):
+        src, dst = fsstore.resolve(new_rel), fsstore.resolve(old_rel)
+        if src.is_file() and not dst.exists():
+            try:
+                os.rename(src, dst)
+            except OSError:
+                pass  # rebuild remains the recovery path
+
+
+def save_upload(asset_ctx: dict, role: str, data: bytes, filename: str,
+                content_type: str, policy: dict, retire=()) -> dict:
+    """Write originals+working copies for one upload. Returns row field dict
+    (plus `archived` moves for final-slot undo).
+
+    asset_ctx: tab, subtab, name (validated names). role: reference|final.
+    retire: extra rel paths the final slot currently references (legacy
+    original names) that must be version-archived with the slot (§31).
+    """
+    tab, sub, name = asset_ctx["tab"], asset_ctx["subtab"], asset_ctx["name"]
+    base = f"{tab}/{sub}"
+
+    # 1. decode test — corrupt input must not touch the filesystem
+    try:
+        img = Image.open(io.BytesIO(data))
+        img = ImageOps.exif_transpose(img)
+        img.load()
+    except Exception:
+        raise UploadError("corrupt_image", "file is not a decodable image")
+
+    oext = orig_ext_for(filename, content_type)
+    ordinal = 1 if role == "final" else None
+    archived: list[tuple[str, str]] = []
+
+    if role == "final":
+        work_rel = f"{base}/finals/{name}.png"
+        orig_rel = f"{base}/originals/{name}{oext}"
+        # 2. retire the slot's current pair FIRST (rename, fail-abort, §31)
+        archived = archive_current(tab, sub, name, retire)
+        _atomic_write(fsstore.resolve(orig_rel), data)
+    else:
+        stem = _stem(filename)
+        refs_dir_rel = f"{base}/refs/{name}"
+        ordinal = asset_ctx["next_ordinal"]
+        work_rel = f"{refs_dir_rel}/{ordinal:02d}-{stem}.png"
+        orig_rel = None  # refs keep only the processed copy; originals rule is for finals
+
+    # 3. processed working copy
+    processed = _process(img, policy)
+    _atomic_write(fsstore.resolve(work_rel), processed)
+
+    stats = image_stats(processed)
+    return {"role": role, "ordinal": ordinal, "path": work_rel,
+            "original_path": orig_rel, "ext": "png", "archived": archived,
+            **stats}
+
+
+def image_stats(data: bytes) -> dict:
+    with Image.open(io.BytesIO(data)) as img:
+        w, h = img.size
+    return {"width": w, "height": h, "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def transform(file_rel_path: str, op: str, policy: dict) -> dict:
+    """Bake a rotate/mirror into the working copy; returns fresh stats."""
+    if op not in TRANSPOSES:
+        raise UploadError("bad_op", f"op must be one of {sorted(TRANSPOSES)}")
+    path = fsstore.resolve(file_rel_path)
+    if not path.is_file():
+        raise UploadError("missing", "file row points at a missing path")
+    with Image.open(path) as img:
+        out = img.transpose(TRANSPOSES[op])
+    data = _process(out.convert("RGB") if out.mode == "P" else out, policy)
+    _atomic_write(path, data)
+    return image_stats(data)
+
+
+def reset_from_original(file_row: dict, policy: dict) -> dict:
+    """Rebuild the working copy from the untouched archive."""
+    if not file_row.get("original_path"):
+        raise UploadError("no_original", "this file has no archived original")
+    raw = fsstore.resolve(file_row["original_path"]).read_bytes()
+    with Image.open(io.BytesIO(raw)) as img:
+        img = ImageOps.exif_transpose(img)
+        data = _process(img, policy)
+    _atomic_write(fsstore.resolve(file_row["path"]), data)
+    return image_stats(data)
+
+
+def slot_versions(tab: str, sub: str, name: str,
+                  exclude=frozenset()) -> list[dict]:
+    """The final slot's version archives on disk (PLAN §31): finals/ and
+    originals/ files named `<name>-vN.*`, grouped by N, newest last.
+    `exclude` carries rel paths tracked by OTHER file rows — attribution
+    arbiter when an asset is genuinely named `<name>-vN`. Not a DB read."""
+    d = fsstore.subtab_dir(tab, sub)
+    root = config.LIBRARY_ROOT
+    found: dict[int, dict] = {}
+    for bucket, key in (("finals", "path"), ("originals", "original_path")):
+        folder = d / bucket
+        if not folder.is_dir():
+            continue
+        for p in sorted(folder.iterdir()):
+            if not p.is_file() or p.name.endswith(".tmp"):
+                continue
+            sv = fsstore.split_version(p.name)
+            if not sv or sv[0] != name:
+                continue
+            rel = str(p.relative_to(root))
+            if rel in exclude:
+                continue
+            e = found.setdefault(sv[1], {"n": sv[1], "label": f"v{sv[1]}",
+                                         "path": None, "original_path": None,
+                                         "bytes": None, "mtime": None})
+            e[key] = rel
+            stat = p.stat()
+            if e["bytes"] is None or key == "path":
+                e["bytes"], e["mtime"] = stat.st_size, int(stat.st_mtime)
+    out = []
+    for n in sorted(found):
+        e = found[n]
+        view = e["path"] or e["original_path"]
+        if view is None:
+            continue
+        if e["path"] is None:  # only an original survived: report its size
+            s = fsstore.resolve(view).stat()
+            e["bytes"], e["mtime"] = s.st_size, int(s.st_mtime)
+        out.append(e)
+    return out
+
+
+def restore_version(tab: str, sub: str, name: str, entry: dict) -> dict:
+    """Make archived version N the current content (PLAN §31): the current
+    pair is first version-archived like any replacement, then the archive's
+    bytes are COPIED to the canonical paths — every version, restored one
+    included, stays on disk."""
+    work_src, orig_src = entry["path"], entry["original_path"]
+    if work_src and not fsstore.resolve(work_src).is_file():
+        work_src = None  # manual deletion of the archive: fall back to the original
+    if orig_src and not fsstore.resolve(orig_src).is_file():
+        orig_src = None
+    if work_src is None and orig_src is None:
+        raise UploadError("missing", "the archived version bytes are gone from disk")
+    data = fsstore.resolve(work_src or orig_src).read_bytes()
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            img.load()
+    except Exception:
+        raise UploadError("corrupt_image", "the archived version is not decodable")
+    if work_src is None:  # original-only archive: materialise a PNG working copy
+        buf = io.BytesIO()
+        with Image.open(io.BytesIO(data)) as img:
+            img.save(buf, "PNG")
+        work_bytes = buf.getvalue()
+        orig_bytes = data
+        oext = Path(fsstore.resolve(orig_src)).suffix.lower() or ".png"
+    else:
+        work_bytes = data
+        if orig_src:
+            orig_bytes = fsstore.resolve(orig_src).read_bytes()
+            oext = Path(fsstore.resolve(orig_src)).suffix.lower() or ".png"
+        else:
+            orig_bytes, oext = data, ".png"
+    moved = archive_current(tab, sub, name)
+    work_rel = f"{tab}/{sub}/finals/{name}.png"
+    orig_rel = f"{tab}/{sub}/originals/{name}{oext}"
+    _atomic_write(fsstore.resolve(orig_rel), orig_bytes)
+    _atomic_write(fsstore.resolve(work_rel), work_bytes)
+    return {"role": "final", "ordinal": 1, "path": work_rel,
+            "original_path": orig_rel, "ext": "png", "archived": moved,
+            **image_stats(work_bytes)}

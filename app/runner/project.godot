@@ -1,0 +1,17 @@
+; Godot runner project for GAM generation jobs.
+; User-authored GDScript is executed here with:
+;   xvfb-run -a godot --headless --path . --display-driver x11 \
+;       --rendering-method gl_compatibility --script res://<script>.gd -- --out <png> [--lib <root>]
+; The script contract (see docs/PLAN.md §8): build nodes under a SubViewport,
+; wait a couple of _process() frames, capture get_texture().get_image(),
+; save_png(out), quit(0 on success / 1 on failure).
+
+config_version=5
+
+[application]
+config/name="gam-runner"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
