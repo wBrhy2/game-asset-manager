@@ -1,5 +1,7 @@
 name: gam
 
+x-gam-image: &gam-image ghcr.io/wbrhy2/game-asset-manager:main
+
 services:
   db:
     image: postgres:16-alpine
@@ -23,7 +25,7 @@ services:
     #   docker compose pull && up -d  # update to the newest CI build
     # To pin a specific build, change the tag below to the short-sha tag CI
     # pushes (e.g. :abc1234).
-    image: ghcr.io/wbrhy2/game-asset-manager:main
+    image: *gam-image
     pull_policy: missing
     restart: unless-stopped
     depends_on:
@@ -68,7 +70,7 @@ services:
   # exhaust the kernel's IGMP membership limit). Remove this service (or
   # GAM_MDNS=off) to disable it; nothing else in the stack depends on it.
   mdns:
-    image: ghcr.io/wbrhy2/game-asset-manager:main
+    image: *gam-image
     pull_policy: missing
     restart: unless-stopped
     network_mode: host
@@ -88,7 +90,7 @@ services:
   # host with no ./remote folder to prepare first. The tailscale service
   # cannot start until this succeeds.
   remote-init:
-    image: ghcr.io/wbrhy2/game-asset-manager:main
+    image: *gam-image
     pull_policy: missing
     restart: "no"
     command: ["/bin/sh", "-c", "mkdir -p /opt/gam/remote && cp /srv/gam/remote/gam-tailscale-entry.sh /srv/gam/remote/tailscale-serve.json /opt/gam/remote/"]
