@@ -77,9 +77,11 @@ docker compose up -d        # pulls the CI-built image, never builds
 open http://localhost:8420  # fixed host port 8420
 ```
 
-Sign in with `gam` / `gam`, then set a real username and password on Settings → Users. The app keeps a warning banner up until you do. `GAM_USER` / `GAM_PASSWORD` seed only this first account, and only on an empty database. The UI manages every other account. New people (Settings → Users → + user) start with no tab access. Give them the tabs and permission boxes they need. Update with `docker compose pull && docker compose up -d`, or pin a build by changing the compose file to never update.
+No host setup comes first. A one-shot `init-permissions` service creates the data folders and hands them to your user (`APP_UID` / `APP_GID`, default 1000), then the app runs as that user. On an existing library it also repairs root-owned files from older builds. Set `REPAIR_OWNERSHIP=0` to skip that walk.
 
-Release clones contain app and frontend source, migrations, runner files, remote sidecar payload, shipped Manual and images, `skill/`, `Dockerfile`, `docker-compose.yml`, requirements, README, LICENSE and packaging config. Repo-root `screenshots/`, tests, planning, agent instructions, development scripts, `compose.dev.yml` and runtime data are not cloned. README images reuse `frontend/wiki/img`.
+Sign in with `gam` / `gam`, then set a real username and password on Settings → Users. The app keeps a warning banner up until you do. `GAM_USER` / `GAM_PASSWORD` seed only this first account, and only on an empty database. The UI manages every other account. New people (Settings → Users → + user) start with no tab access. Give them the tabs and permission boxes they need. Update with `docker compose up -d` (the services pull the newest CI build on every start), or pin a build by changing the compose file to never update.
+
+Release clones contain app and frontend source, migrations, runner files, remote payloads (Tailscale sidecar and the init-permissions script), shipped Manual and images, `skill/`, `Dockerfile`, `docker-compose.yml`, requirements, README, LICENSE and packaging config. Repo-root `screenshots/`, tests, planning, agent instructions, development scripts, `compose.dev.yml` and runtime data are not cloned. README images reuse `frontend/wiki/img`.
 
 Teammates find the instance on their own. The stack advertises `GAM-<stack>._http._tcp` and `gam-<stack>.local:<port>` over mDNS, named after the compose project. Settings → Network shows what was declared.
 

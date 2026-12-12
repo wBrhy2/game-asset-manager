@@ -19,7 +19,10 @@
 #   status.json       output of `tailscale status --json`, refreshed 5 s
 #   needs-login.txt   the one-time device login URL, mode 600, while the
 #                     node waits for approval (also scrubbed from up.log,
-#                     so the link lives in exactly one file)
+#                     so the link lives in exactly one file). Ownership
+#                     goes to APP_UID:APP_GID when those are set, because
+#                     the app runs as that user and must be able to read
+#                     it. Mode stays 600 either way.
 #   error.txt         a short message when the tunnel cannot start
 #   gate.txt          the consent tier is missing (enroll-flag)
 #
@@ -104,6 +107,9 @@ refresh_status() {
     if [ -n "$url" ]; then
       printf '%s\n' "$url" > "$REPORT/needs-login.txt"
       chmod 600 "$REPORT/needs-login.txt"
+      if [ -n "${APP_UID:-}" ] && [ -n "${APP_GID:-}" ]; then
+        chown "$APP_UID:$APP_GID" "$REPORT/needs-login.txt" 2>/dev/null || true
+      fi
       sed -i '/login\.tailscale\.com/d' "$REPORT/up.log" 2>/dev/null || true
     fi
   else

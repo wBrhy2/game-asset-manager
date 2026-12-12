@@ -54,6 +54,11 @@ COPY remote/ remote/
 # godot runner project (project.godot + canary.gd)
 RUN cp -r app/runner /srv/gam/runner
 
+# The app runs as a host-configurable uid (APP_UID in compose), so the
+# runner jobs scratch dir cannot be chowned at build time. It only holds
+# transient per-run script and context files, so it is world writable.
+RUN mkdir -p /srv/gam/runner/jobs && chmod 0777 /srv/gam/runner/jobs
+
 # library / output / runtime dirs (bind-mounted over at run time)
 RUN mkdir -p library output data
 

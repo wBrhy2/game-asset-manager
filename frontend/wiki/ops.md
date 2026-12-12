@@ -2,25 +2,44 @@
 
 ## Compose stack
 
-`docker-compose.yml` is the product file. Four services always, plus a
-one-shot setup service:
+`docker-compose.yml` is the product file. Six services ship in every
+`up`, including two one-shot setup services:
 
 | Service | Image | Notes |
 |---|---|---|
 | `db` | `postgres:16-alpine` | never published, healthcheck `pg_isready`, data in `./data/postgres` |
-| `app` | CI image `ghcr.io/wbrhy2/game-asset-manager:main` | **never builds**, port mapping literal `8420:8420`, `pull_policy: missing` |
+| `init-permissions` | same CI image | one-shot, runs as root: creates `library/`, `output/` and the runtime folders when missing and gives them to `APP_UID:APP_GID`. The app waits for it and then runs as that user |
+| `app` | CI image `ghcr.io/wbrhy2/game-asset-manager:main` | **never builds**, port mapping literal `8420:8420`, `pull_policy: always` like every service sharing the image, runs as `APP_UID:APP_GID` |
 | `mdns` | same CI image | **never builds**, `network_mode: host`, no volumes. The announcer sidecar announces `gam-<stack>.local`. Silence it with `GAM_MDNS=off` or by dropping the service |
 | `remote-init` | same CI image | one-shot: copies the Tailscale entry script and serve config from the image into the `remoteconf` named volume. No host folder to prepare |
 | `tailscale` | `tailscale/tailscale:stable` | starts with every `up`, **inert until two consents hold**: hardened passwords and the Settings toggle. The collaborator sidecar joins YOUR tailnet and serves the app over TLS, with no host port, no shipped keys and no host file to create |
+
+First launch needs no host setup. `init-permissions` runs the script
+baked into the image at `remote/ensure-permissions.sh` before the app
+starts, so a pasted compose file works on a fresh folder. The top data
+folders get mode `2775` (group friendly, and setgid so new entries
+inherit the group). Below them, an ownership repair walk chowns any
+entry that does not belong to `APP_UID:APP_GID` back to the app user.
+That repairs libraries written by older builds where the app ran as
+root and left root-owned files behind. The walk runs on every start and
+only touches entries with the wrong owner, so a settled library costs
+one directory scan. Set `REPAIR_OWNERSHIP=0` in the environment to skip
+the walk on a very large library. The Postgres folder under
+`./data/postgres` is never touched. When your host user is not uid
+1000, set `APP_UID` and `APP_GID` in the shell or a `.env` file next to
+the compose file and both the init service and the app pick them up.
 
 App start-up: waits for the DB (`GAM_DB_WAIT_S`, default 60), applies
 `app/migrations/NNN_*.sql` in order, creates `library/`, `output/`, and
 the runtime dir, starts the in-process job worker, serves the UI.
 
-The compose file never builds. Update flow:
+The compose file never builds. Every service on the CI image uses
+`pull_policy: always`, so one command starts and updates the stack and
+a stale cached image can never run the init service with scripts older
+than the compose file. Update flow:
 
 ```bash
-docker compose pull && docker compose up -d
+docker compose up -d
 ```
 
 Pin a build by setting the service's image tag to CI's short-sha tag
@@ -50,6 +69,9 @@ its YAML do not reach the repo's folders. Use absolute paths.
 | `GAM_MDNS_PORT` | `8420` | port advertised (match the app's published mapping) |
 | `GAM_MDNS_ROLE` | `sidecar` | `self` = the app announces directly (host-network single-container). With the default the `mdns` sidecar service owns the announcement |
 | `GAM_ADVERTISE_ADDR` | auto | override for the advertised IPv4. By default the sidecar uses the host's default-route LAN address |
+| `APP_UID` / `APP_GID` | `1000` / `1000` | host user that owns the bind folders. `init-permissions` gives the folders to this user and the app runs as it. Set these when your account is not uid 1000 |
+| `REPAIR_OWNERSHIP` | `1` | `0` skips the first-launch ownership repair walk under `library/`, `output/` and the runtime folder |
+| `PROJECT_MODE` | `2775` | mode `init-permissions` sets on the top data folders |
 
 Sign-in defaults are a convenience for a LAN box. Sign in with the seed,
 then give the admin a real username and password: Settings → Users (the app

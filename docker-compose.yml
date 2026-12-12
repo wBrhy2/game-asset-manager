@@ -18,19 +18,56 @@ services:
       timeout: 3s
       retries: 20
 
+  # First-launch ownership fix, modelled on the back-life
+  # init-permissions service. Runs the script baked into the image at
+  # remote/ensure-permissions.sh as root, creates the bind folders when
+  # they are missing, and chowns them to APP_UID:APP_GID. The app then
+  # runs as that same user, so files it writes stay owned by the host
+  # user instead of root. Set APP_UID / APP_GID in the shell or a .env
+  # next to this file when the host user is not 1000. The repair walk
+  # chowns any entry below the top dirs that belongs to another user
+  # (the repair for libraries written by older root-running builds).
+  # Set REPAIR_OWNERSHIP=0 to skip the walk on a large library.
+  init-permissions:
+    image: *gam-image
+    pull_policy: always
+    restart: "no"
+    user: "0:0"
+    command: ["/bin/sh", "/srv/gam/remote/ensure-permissions.sh"]
+    environment:
+      APP_UID: "${APP_UID:-1000}"
+      APP_GID: "${APP_GID:-1000}"
+      PROJECT_DIRS: /data/library /data/output /data/runtime /data/runtime/remote /data/runtime/home
+      PROJECT_MODE: "${PROJECT_MODE:-2775}"
+      REPAIR_OWNERSHIP: "${REPAIR_OWNERSHIP:-1}"
+    volumes:
+      - ./library:/data/library
+      - ./output:/data/output
+      - ./data/runtime:/data/runtime
+
   app:
     # The app image is built and pushed to this registry path by GitLab CI.
-    # This compose file never builds it.
-    #   docker compose up -d          # start (pulls once, when not cached)
-    #   docker compose pull && up -d  # update to the newest CI build
+    # This compose file never builds it. Every service sharing this image
+    # uses pull_policy: always, the same rule back-life adopted when it
+    # moved its init script into the CI build. A plain up then always
+    # fetches the newest CI build, so a stale cached tag can never run an
+    # init service whose baked scripts predate the compose file.
+    #   docker compose up -d          # start and update in one step
     # To pin a specific build, change the tag below to the short-sha tag CI
-    # pushes (e.g. :abc1234).
+    # pushes (e.g. :abc1234). A pinned tag with pull_policy: always still
+    # resolves to that exact build.
     image: *gam-image
-    pull_policy: missing
+    pull_policy: always
     restart: unless-stopped
+    # Runs as the host user init-permissions fixed the folders for.
+    # HOME points at the runtime bind so headless Godot (run by script
+    # capabilities) has a writable home for its user dir.
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
     depends_on:
       db:
         condition: service_healthy
+      init-permissions:
+        condition: service_completed_successfully
     ports:
       - "8420:8420"
     environment:
@@ -38,6 +75,7 @@ services:
       # to change them.
       GAM_LIBRARY_ROOT: /srv/gam/library
       GAM_OUTPUT_ROOT: /srv/gam/output
+      HOME: /srv/gam/data/home
       DB_HOST: db
       DB_PORT: "5432"
       DB_NAME: gam
@@ -71,7 +109,7 @@ services:
   # GAM_MDNS=off) to disable it; nothing else in the stack depends on it.
   mdns:
     image: *gam-image
-    pull_policy: missing
+    pull_policy: always
     restart: unless-stopped
     network_mode: host
     depends_on:
@@ -91,7 +129,7 @@ services:
   # cannot start until this succeeds.
   remote-init:
     image: *gam-image
-    pull_policy: missing
+    pull_policy: always
     restart: "no"
     command: ["/bin/sh", "-c", "mkdir -p /opt/gam/remote && cp /srv/gam/remote/gam-tailscale-entry.sh /srv/gam/remote/tailscale-serve.json /opt/gam/remote/"]
     volumes:
@@ -142,6 +180,10 @@ services:
       - "host.docker.internal:host-gateway"
     command: ["/bin/sh", "/opt/gam/remote/gam-tailscale-entry.sh"]
     environment:
+      # The wrapper hands needs-login.txt to this user (still mode 600)
+      # so the non-root app can read the login link from the report dir.
+      APP_UID: "${APP_UID:-1000}"
+      APP_GID: "${APP_GID:-1000}"
       TS_AUTHKEY: ${TS_AUTHKEY:-}
       TS_HOSTNAME: gam-${COMPOSE_PROJECT_NAME:-gam}
       TS_STATE_DIR: /var/lib/tailscale

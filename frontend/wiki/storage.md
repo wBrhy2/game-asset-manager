@@ -6,10 +6,11 @@ archive.
 
 ```
 gam/                      # the project folder (git clone)
-├── docker-compose.yml    # the product: app + db + mdns + remote-init +
-│                         #   tailscale sidecar, pulls the CI image
-├── remote/               # sidecar payload baked into the image:
+├── docker-compose.yml    # the product: app + db + init-permissions +
+│                         #   mdns + remote-init + tailscale, pulls the CI image
+├── remote/               # payloads baked into the image:
 │                         #   gam-tailscale-entry.sh + tailscale-serve.json
+│                         #   (sidecar) and ensure-permissions.sh (first launch)
 ├── Dockerfile
 ├── library/              # BIND-MOUNTED: every uploaded image
 │   ├── .deleted/...      # trash (nothing vanishes)
