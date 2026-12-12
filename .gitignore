@@ -10,3 +10,7 @@ __pycache__/
 .pytest_cache/
 app/tests/_runtime/
 app/runner/jobs/
+
+# piskel fork build output (the editor is built in the Docker image)
+piskel/node_modules/
+piskel/dest/

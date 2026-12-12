@@ -274,6 +274,13 @@ def bulk_reset(job: dict) -> tuple[bool, str, dict]:
     counts = {}
     with db.get_conn() as conn, conn.cursor() as cur:
         if p.get("reset_files", True):
+            # §54: the history keeps the revokes the bulk reset performs
+            cur.execute(f"INSERT INTO approval_events "
+                        f"(actor, measure, entity_id, approved, tab_id, "
+                        f" subtab_id, asset_id, file_role) "
+                        f"SELECT NULL, 'file', f.id, false, s.tab_id, "
+                        f"       a.subtab_id, f.asset_id, f.role {join} "
+                        f"WHERE f.approved AND {' AND '.join(where)}", params)
             cur.execute(f"UPDATE files SET approved = false, approved_by = NULL, "
                         f"updated_at = now() "
                         f"WHERE approved AND asset_id IN "
@@ -281,12 +288,18 @@ def bulk_reset(job: dict) -> tuple[bool, str, dict]:
                         params)
             counts["files_reset"] = cur.rowcount
         if p.get("reset_caps", True):
+            capjoin = ("FROM capability_values cv JOIN assets a ON a.id = cv.asset_id "
+                       "JOIN subtabs s ON s.id = a.subtab_id")
+            cur.execute(f"INSERT INTO approval_events "
+                        f"(actor, measure, entity_id, approved, tab_id, "
+                        f" subtab_id, asset_id, cap_type_id) "
+                        f"SELECT NULL, 'capability', cv.id, false, s.tab_id, "
+                        f"       a.subtab_id, cv.asset_id, cv.type_id {capjoin} "
+                        f"WHERE cv.approved AND {' AND '.join(where)}", params)
             cur.execute(f"UPDATE capability_values cv SET approved = false, "
                         f"approved_by = NULL, updated_at = now() "
                         f"WHERE cv.approved AND cv.asset_id IN "
-                        f"(SELECT cv.asset_id FROM capability_values cv "
-                        f" JOIN assets a ON a.id = cv.asset_id "
-                        f" JOIN subtabs s ON s.id = a.subtab_id "
+                        f"(SELECT cv.asset_id {capjoin} "
                         f"WHERE {' AND '.join(where)})", params)
             counts["capabilities_reset"] = cur.rowcount
     if counts.get("files_reset") or counts.get("capabilities_reset"):

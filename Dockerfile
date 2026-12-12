@@ -1,3 +1,13 @@
+# --- Piskel editor: our fork under piskel/ is built with Node and ships as
+# plain static files inside the app image (served like any frontend file) ---
+FROM node:22-slim AS piskel-build
+WORKDIR /piskel
+COPY piskel/package.json piskel/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY piskel/ ./
+RUN npm run build
+
+
 FROM python:3.12-slim
 
 # Link the published package to the public repo on GitHub (GHCR reads
@@ -31,6 +41,10 @@ COPY __version__.py .
 # app source
 COPY app/ app/
 COPY frontend/ frontend/
+
+# Piskel editor bundle (built above from piskel/), next to the GAM wrapper
+# page that hosts it (frontend/piskel-edit.html)
+COPY --from=piskel-build /piskel/dest/prod frontend/piskel/
 
 # tailscale sidecar payload (PLAN §38): the compose init service copies these
 # from the image into its own named volume, so a pasted compose YAML works on

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import config
 
-SUBDIRS = ("finals", "originals", "refs", "previews")
+SUBDIRS = ("finals", "originals", "refs", "previews", "sources")
 TRASH = ".deleted"
 INVALID = "_invalid"  # rebuild quarantine folder (docs/PLAN.md §5 offender rule)
 
@@ -63,6 +63,11 @@ def tab_dir(tab_name: str) -> Path:
 
 def subtab_dir(tab_name: str, sub_name: str) -> Path:
     return lib(tab_name, sub_name)
+
+
+def source_file(tab_name: str, sub_name: str, asset_name: str) -> Path:
+    """The editable source of one asset's final slot (PLAN §53)."""
+    return lib(tab_name, sub_name, "sources", f"{asset_name}.piskel")
 
 
 def ensure_subtab_tree(path: Path) -> None:
@@ -120,7 +125,7 @@ def asset_paths(tab_name: str, sub_name: str, asset_name: str,
     arbiter when an asset name itself looks versioned."""
     base = subtab_dir(tab_name, sub_name)
     found: list[Path] = []
-    for bucket in ("finals", "originals"):
+    for bucket in ("finals", "originals", "sources"):
         d = base / bucket
         if d.is_dir():
             found.extend(d.glob(f"{asset_name}.*"))

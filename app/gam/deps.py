@@ -51,6 +51,13 @@ def repath_prefix(conn, old_prefix: str, new_prefix: str) -> int:
                 cur.execute("UPDATE files SET path = %s, original_path = %s WHERE id = %s",
                             (new_path, new_orig, fid))
                 n += 1
+        # the editable source path lives on assets, not in files (PLAN §53)
+        cur.execute("SELECT id, source_path FROM assets WHERE source_path IS NOT NULL")
+        for aid, sp in cur.fetchall():
+            if sp.startswith(old_p):
+                cur.execute("UPDATE assets SET source_path = %s WHERE id = %s",
+                            (new_p + sp[len(old_p):], aid))
+                n += 1
     return n
 
 
@@ -58,7 +65,7 @@ def _new_rel(rel: str, tab: str, sub_old: str, sub_new: str, name_old: str, name
     """Rewrite one library-relative path for a (subtab, name) change."""
     rest = rel[len(f"{tab}/{sub_old}/"):]
     bucket, tail = rest.split("/", 1)
-    if bucket in ("finals", "originals", "refs") and tail.startswith(name_old):
+    if bucket in ("finals", "originals", "refs", "sources") and tail.startswith(name_old):
         tail = name_new + tail[len(name_old):]
     return f"{tab}/{sub_new}/{bucket}/{tail}"
 
@@ -112,10 +119,22 @@ def move_asset_files(conn, cur, asset_id: str, tab: str, sub_old: str, sub_new: 
                 old_refs.rmdir()          # only succeeds when empty
             except OSError:
                 pass
+        # editable source (PLAN §53): not a files row, its own column
+        source_new = None
+        cur.execute("SELECT source_path FROM assets WHERE id = %s", (asset_id,))
+        srow = cur.fetchone()
+        if srow and srow[0]:
+            old_s = srow[0]
+            new_s = _new_rel(old_s, tab, sub_old, sub_new, name_old, name_new)
+            if new_s != old_s:
+                src, dst = fsstore.resolve(old_s), fsstore.resolve(new_s)
+                if src.exists():
+                    done.extend(fsstore.relocate(src.parent, dst.parent, [(src, dst)]))
+            source_new = new_s
     except FileExistsError as exc:
         undo_moves(done)
         raise Conflict(f"file move blocked: {exc}")
-    return {"updates": updates, "moves": done}
+    return {"updates": updates, "moves": done, "source": source_new}
 
 
 def undo_moves(moves: list[tuple]) -> None:

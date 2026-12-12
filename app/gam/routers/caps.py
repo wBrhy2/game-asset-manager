@@ -4,7 +4,8 @@ from fastapi import APIRouter, Request, Response
 from psycopg2.extras import Json
 from pydantic import BaseModel
 
-from .. import auth, capschema, capxml, caphooks, db, manifests, scopes, vocabs
+from .. import (approvals, auth, capschema, capxml, caphooks, db, manifests,
+                scopes, vocabs)
 from ..deps import Conflict, Invalid
 
 router = APIRouter()
@@ -459,15 +460,18 @@ def patch_capability(value_id: str, body: ValuePatch, request: Request):
         with conn.cursor() as cur:
             cur.execute(
                 """SELECT cv.asset_id, cv.type_id, ct.field_schema, ct.name,
-                          cv.approved
-                   FROM capability_values cv JOIN capability_types ct ON ct.id = cv.type_id
+                          cv.approved, s.tab_id, a.subtab_id
+                   FROM capability_values cv
+                   JOIN capability_types ct ON ct.id = cv.type_id
+                   JOIN assets a ON a.id = cv.asset_id
+                   JOIN subtabs s ON s.id = a.subtab_id
                    WHERE cv.id = %s FOR UPDATE OF cv""",
                 (value_id,),
             )
             row = cur.fetchone()
             if not row:
                 raise Conflict("capability instance not found")
-            asset_id, type_id, schema, tname, cur_approved = row
+            asset_id, type_id, schema, tname, cur_approved = row[:5]
             if body.payload is not None:
                 payload = _payload_or_422(cur, (schema, None), body.payload)
                 try:
@@ -490,6 +494,9 @@ def patch_capability(value_id: str, body: ValuePatch, request: Request):
                     """UPDATE capability_values SET approved = %s,
                               approved_by = %s, updated_at = now() WHERE id = %s""",
                     (body.approved, who if body.approved else None, value_id))
+                approvals.record(cur, "capability", value_id, body.approved,
+                                 who, tab_id=row[5], subtab_id=row[6],
+                                 asset_id=asset_id, cap_type_id=type_id)
             if body.sort_order is not None:
                 cur.execute("UPDATE capability_values SET sort_order = %s WHERE id = %s",
                             (body.sort_order, value_id))

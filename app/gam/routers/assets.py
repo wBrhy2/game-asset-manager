@@ -5,7 +5,8 @@ import psycopg2
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
-from .. import auth, config, db, floorplans, fsstore, manifests, rules, scopes
+from .. import (approvals, auth, config, db, floorplans, fsstore, manifests,
+                rules, scopes)
 from ..deps import (Conflict, Invalid, checked_name, move_asset_files, next_sort,
                     undo_moves, xact_lock)
 
@@ -49,7 +50,7 @@ def _asset_rows(where: str, params: tuple) -> list[dict]:
         cur.execute(
             f"""SELECT a.id, a.subtab_id, a.name, a.description, a.sort_order,
                        a.target_w, a.target_h, a.done, a.done_by,
-                       a.created_at, a.updated_at,
+                       a.created_at, a.updated_at, a.source_path,
                        COALESCE(f.files, '[]'::json) AS files,
                        COALESCE(cp.caps, '[]'::json) AS caps
                 FROM assets a
@@ -177,8 +178,9 @@ def patch_asset(asset_id: str, body: AssetPatch, request: Request):
             if approve_change:
                 auth.require(request, "review.approve")
                 scopes.require_request(request, row[5], "view")
-            done_by = (auth.current_user(request)["username"]
-                       if body.done else None)
+            who = (auth.current_user(request)["username"]
+                   if approve_change else None)
+            done_by = who if body.done else None
             xact_lock(conn, f"subtab:{row[3]}/{row[2]}")
             new_name = row[0]
             if body.name is not None:
@@ -194,10 +196,12 @@ def patch_asset(asset_id: str, body: AssetPatch, request: Request):
                         raise Conflict(f"An asset named '{new_name}' already exists in this subtab.")
             moves_done: list = []
             updates: list = []
+            source_new = None
             if new_name != row[0]:
                 result = move_asset_files(conn, cur, asset_id, row[3], row[2], row[2],
                                           row[0], new_name)
                 moves_done, updates = result["moves"], result["updates"]
+                source_new = result["source"]
             try:
                 cur.execute(
                     """UPDATE assets SET name = %s, description = COALESCE(%s, description),
@@ -208,6 +212,13 @@ def patch_asset(asset_id: str, body: AssetPatch, request: Request):
                     (new_name, body.description, body.done, approve_change,
                      done_by, body.target_w, body.target_h, asset_id),
                 )
+                if approve_change:
+                    approvals.record(cur, "asset", asset_id, body.done, who,
+                                     tab_id=row[5], subtab_id=row[1],
+                                     asset_id=asset_id)
+                if source_new:
+                    cur.execute("UPDATE assets SET source_path = %s WHERE id = %s",
+                                (source_new, asset_id))
                 for fid, p, o in updates:
                     cur.execute(
                         "UPDATE files SET path = %s, original_path = %s, updated_at = now() WHERE id = %s",
@@ -288,6 +299,9 @@ def move_asset(body: MoveBody, request: Request):
                 (body.target_subtab_id, body.target_subtab_id, body.asset_id),
             )
             try:
+                if result["source"]:
+                    cur.execute("UPDATE assets SET source_path = %s WHERE id = %s",
+                                (result["source"], body.asset_id))
                 for fid, p, o in result["updates"]:
                     cur.execute(
                         "UPDATE files SET path = %s, original_path = %s, updated_at = now() WHERE id = %s",

@@ -515,7 +515,8 @@ def build_floorplans(tabs, opts: dict | None = None) -> dict[str, bytes]:
 
 def dump_db() -> bytes:
     tables = ["tabs", "subtabs", "assets", "files", "capability_types",
-              "capability_values", "vocab_entries", "vocab_entry_types",
+              "capability_values", "approval_events", "vocab_entries",
+              "vocab_entry_types",
               "vocab_descriptions", "subtab_templates", "app_settings", "users",
               "user_tab_access", "floorplans", "floorplan_object_types",
               "floorplan_palettes", "floorplan_palette_types",

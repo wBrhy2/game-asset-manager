@@ -239,6 +239,26 @@ def _infer_payload(tab: str, sub: str) -> dict:
                 st = stats(rp, f"refs/{rd.name}", "reference", ordn)
                 if st:
                     seen[rd.name]["files"].append(st)
+
+    # editable sources (PLAN §53): sources/<asset>.piskel attaches to the asset
+    # of the same name (a -vN archive rides with its canonical, §31 rule). A
+    # source with no image left still becomes an asset so the edit is not lost.
+    sources_dir = base / "sources"
+    if sources_dir.is_dir():
+        for p in sorted(sources_dir.iterdir()):
+            if not p.is_file() or p.name.endswith(".tmp"):
+                continue
+            if fsstore.split_version(p.name):
+                continue
+            rel = f"{tab}/{sub}/sources/{p.name}"
+            if p.stem in seen:
+                seen[p.stem]["source_path"] = rel
+            else:
+                seen[p.stem] = {"name": p.stem, "description": "", "done": False,
+                                "target_w": None, "target_h": None,
+                                "sort_order": (len(seen) + 1) * 1000,
+                                "files": [], "capabilities": [],
+                                "source_path": rel}
     return {"manifest_version": 1, "tab": tab, "subtab": sub, "kind": "image",
             "display": "list", "config": {},
             "assets": sorted(seen.values(), key=lambda a: a["sort_order"]),
@@ -373,13 +393,20 @@ class _Tx:
                      trusted: bool = True) -> str | None:
         cur = self.cur
         name = a["name"]
+        src = a.get("source_path") or None
+        if src:
+            try:
+                if not fsstore.resolve(src).is_file():
+                    src = None
+            except ValueError:
+                src = None
         cur.execute("""SELECT id::text, description, done, target_w, target_h,
-                              sort_order
+                              sort_order, source_path
                        FROM assets WHERE subtab_id = %s AND lower(name) = lower(%s)""",
                     (subtab_id, name))
         row = cur.fetchone()
         vals = (a.get("description") or "", bool(a.get("done")),
-                a.get("target_w"), a.get("target_h"), a.get("sort_order"))
+                a.get("target_w"), a.get("target_h"), a.get("sort_order"), src)
         if row:
             aid = row[0]
             if not trusted:
@@ -387,13 +414,14 @@ class _Tx:
             if tuple(row[1:]) != vals:
                 cur.execute("""UPDATE assets SET description = %s, done = %s,
                                       target_w = %s, target_h = %s, sort_order = %s,
-                                      updated_at = now() WHERE id = %s""",
+                                      source_path = %s, updated_at = now()
+                               WHERE id = %s""",
                             (*vals, aid))
                 counts["assets_updated"] += 1
             return aid
         cur.execute("""INSERT INTO assets (subtab_id, name, description, done,
-                                          target_w, target_h, sort_order)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id::text""",
+                                          target_w, target_h, sort_order, source_path)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id::text""",
                     (subtab_id, name, *vals))
         counts["assets_created"] += 1
         return cur.fetchone()[0]

@@ -1,8 +1,8 @@
 # MCP protocol
 
 GAM ships a built-in MCP server. It is the agent-facing
-half of the product: the everyday REST surface - structure, assets,
-files, capabilities, vocab, scripts, export, integrity - wrapped as MCP
+half of the product: the everyday REST surface (structure, assets,
+files, capabilities, vocab, scripts, export, integrity) wrapped as MCP
 tools through the same code path. Admin tooling (rebuild, sync-all, the
 XML import) stays REST/UI-only.
 
@@ -10,11 +10,11 @@ XML import) stays REST/UI-only.
 
 - **Endpoint:** `/mcp` on the same origin as the app
   (streamable-HTTP transport, python `mcp` SDK served inside the FastAPI
-  app; one session manager per app lifespan).
+  app. One session manager per app lifespan).
 - **Auth:** HTTP Basic with any GAM account. The seeded
   `GAM_USER` / `GAM_PASSWORD` pair is just the first admin. Create a
   dedicated agent user on Settings → Users and give it only the permission
-  keys the agent needs - a browsing agent needs none. An anonymous `/mcp`
+  keys the agent needs. A browsing agent needs none. An anonymous `/mcp`
   request gets `401` with a `WWW-Authenticate: Basic` challenge.
 - **Stdio bridge:** for clients that can only spawn a local process:
 
@@ -42,15 +42,15 @@ XML import) stays REST/UI-only.
 | Structure | `list_tabs`, `create_tab`, `create_subtab` (kind + `entry_fields` in one call) |
 | Assets | `create_asset`, `get_asset`, `set_description`, `set_target_size`, `set_done`, `approve` (file or capability) |
 | Files | `upload_file` (base64), `list_files`, `search_files` (library-wide, labelled), `get_file_raw_url`, `list_file_versions` / `get_file_version_raw_url` / `restore_file_version` (the replacement trail) |
-| Objects | `search_objects` (tabs/subtabs/assets by name, labelled with kind + ref), `get_object` (resolve one obj_id), `list_assets` (walk a subtab), `list_links` (cross-object obj_ref relationship map with `segment_kind` / `field_path` / `source_type_name` / `dangling` filters,) - the obj_ref target reads of |
+| Objects | `search_objects` (tabs/subtabs/assets by name, labelled with kind + ref), `get_object` (resolve one obj_id), `list_assets` (walk a subtab), `list_links` (cross-object obj_ref relationship map with `segment_kind` / `field_path` / `source_type_name` / `dangling` filters). These are the obj_ref target reads |
 | Capabilities | `add_capability` (type by name or builtin key), `set_payload` |
-| Values | `list_vocab`, `get_vocab`, `mint_vocab` (register a game var before use, with its `kind` - `int` (default) \| `string` \| `bool` - plus optional `note` and `description`), `rename_vocab` (cascades payloads + mirrors), `set_vocab_type` (re-type an unused var; 409 while in use), `set_vocab_note` / `set_vocab_description` (human comments on a value / namespace,), `delete_vocab` (refuses built-ins and in-use). `list_vocab`/`get_vocab` are the unfiltered views: the Values screen's `?manageable=1` option (which hides the built-in rows of the structural namespaces `event_segment_kind` / `play_direction` / `text_format`) is a UI concern, not a tool parameter |
+| Values | `list_vocab`, `get_vocab`, `mint_vocab` (register a game var before use, with its `kind` (`int` (default) \| `string` \| `bool`) plus optional `note` and `description`), `rename_vocab` (cascades payloads + mirrors), `set_vocab_type` (re-type an unused var, 409 while in use), `set_vocab_note` / `set_vocab_description` (human comments on a value / namespace), `delete_vocab` (refuses built-ins and in-use). `list_vocab`/`get_vocab` are the unfiltered views. The Values screen's `?manageable=1` option (which hides the built-in rows of the structural namespaces `event_segment_kind` / `play_direction` / `text_format`) is a UI concern, not a tool parameter |
 | Scripts | `write_godot_script`, `run_script`, `adopt_preview`, `add_image_as_reference`, `get_job` |
 | Floorplans | `get_floorplan`, `save_floorplan` (aggregate with a revision guard), `list_floorplan_object_types`, `create_floorplan_object_type` (the global library), `list_floorplan_palettes`, `create_floorplan_palette` (saved groupings), `list_floorplan_portals` (find a partner id), `link_floorplan_portals` (1:1, same or another plan), `unlink_floorplan_portal` |
 | Export | `export_preview`, `export_run`, `get_manifest` (`export` record or `subtab` mirror), `get_rules` |
-| Ops | `check_integrity`, `get_remote_status` (tailscale sidecar enrollment state,/; needs `users.manage`,) |
+| Ops | `check_integrity`, `get_remote_status` (tailscale sidecar enrollment state, needs `users.manage`) |
 
-`initialize` returns the server's `instructions` field; the shipped
+`initialize` returns the server's `instructions` field. The shipped
 agent skill (`skill/SKILL.md`) covers the same ground for tools outside
 MCP.
 
@@ -140,10 +140,10 @@ In practice, beyond that text:
 - `search_files` is how you find the file ids to bind as `base_file` /
   `file_ref` values ([Script runners](scripts.md)).
 - `search_objects` / `list_assets` / `list_tabs` find the ids to bind as
-  `obj_ref` targets, `get_object` resolves one back (event rows acting on
+  `obj_ref` targets. `get_object` resolves one back (event rows acting on
   other objects).
-- A blank subtab's owned entries type is named `<tab>/<sub> entries`;
-  rename registered values through `rename_vocab` (the server cascades
+- A blank subtab's owned entries type is named `<tab>/<sub> entries`.
+  Rename registered values through `rename_vocab` (the server cascades
   into payloads and re-syncs mirrors), never by hand-editing payloads
   ([Core concepts](concepts.md)).
 - `approve(target="capability"|"file", ...)` is the gate on what reaches
@@ -151,6 +151,9 @@ In practice, beyond that text:
 - Recovery: `get_manifest(kind="subtab")` reads a folder mirror and
   `check_integrity` reports gaps, but `POST /api/admin/rebuild` stays
   REST-only ([On-disk layout](storage.md)).
+- The completion report (`GET /api/reports/completion`, needs
+  `report.view`) and the approval history have no MCP tool. Agents read
+  review state per asset through the asset tools.
 
 ## Worked MCP session (what the smoke does)
 

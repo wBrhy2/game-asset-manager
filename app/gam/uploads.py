@@ -209,14 +209,16 @@ def reset_from_original(file_row: dict, policy: dict) -> dict:
 
 def slot_versions(tab: str, sub: str, name: str,
                   exclude=frozenset()) -> list[dict]:
-    """The final slot's version archives on disk (PLAN §31): finals/ and
-    originals/ files named `<name>-vN.*`, grouped by N, newest last.
-    `exclude` carries rel paths tracked by OTHER file rows — attribution
-    arbiter when an asset is genuinely named `<name>-vN`. Not a DB read."""
+    """The final slot's version archives on disk (PLAN §31): finals/,
+    originals/ and sources/ files named `<name>-vN.*`, grouped by N, newest
+    last. `exclude` carries rel paths tracked by OTHER rows/assets (an asset
+    genuinely named `<x>-v1` owns its own files) - the DB is the attribution
+    arbiter. Not a DB read."""
     d = fsstore.subtab_dir(tab, sub)
     root = config.LIBRARY_ROOT
     found: dict[int, dict] = {}
-    for bucket, key in (("finals", "path"), ("originals", "original_path")):
+    for bucket, key in (("finals", "path"), ("originals", "original_path"),
+                        ("sources", "source_path")):
         folder = d / bucket
         if not folder.is_dir():
             continue
@@ -231,6 +233,7 @@ def slot_versions(tab: str, sub: str, name: str,
                 continue
             e = found.setdefault(sv[1], {"n": sv[1], "label": f"v{sv[1]}",
                                          "path": None, "original_path": None,
+                                         "source_path": None,
                                          "bytes": None, "mtime": None})
             e[key] = rel
             stat = p.stat()
@@ -249,11 +252,14 @@ def slot_versions(tab: str, sub: str, name: str,
     return out
 
 
-def restore_version(tab: str, sub: str, name: str, entry: dict) -> dict:
+def restore_version(tab: str, sub: str, name: str, entry: dict,
+                    current_source: str | None = None) -> dict:
     """Make archived version N the current content (PLAN §31): the current
-    pair is first version-archived like any replacement, then the archive's
-    bytes are COPIED to the canonical paths — every version, restored one
-    included, stays on disk."""
+    pair (and the current editable source, if any) is first version-archived
+    like any replacement, then the archive's bytes are COPIED to the
+    canonical paths - every version, restored one included, stays on disk.
+    The version's own .piskel, when present, comes back as the canonical
+    source (nothing is erased: the pre-restore source is in the new archive)."""
     work_src, orig_src = entry["path"], entry["original_path"]
     if work_src and not fsstore.resolve(work_src).is_file():
         work_src = None  # manual deletion of the archive: fall back to the original
@@ -281,11 +287,19 @@ def restore_version(tab: str, sub: str, name: str, entry: dict) -> dict:
             oext = Path(fsstore.resolve(orig_src)).suffix.lower() or ".png"
         else:
             orig_bytes, oext = data, ".png"
-    moved = archive_current(tab, sub, name)
+    moved = archive_current(tab, sub, name,
+                            retire=(current_source,) if current_source else ())
     work_rel = f"{tab}/{sub}/finals/{name}.png"
     orig_rel = f"{tab}/{sub}/originals/{name}{oext}"
     _atomic_write(fsstore.resolve(orig_rel), orig_bytes)
     _atomic_write(fsstore.resolve(work_rel), work_bytes)
+    # the version's paired source returns as canonical; the pre-restore one
+    # rides the archive, so the user can restore back ("fork, never erase")
+    src_rel = None
+    src_arch = entry.get("source_path")
+    if src_arch and fsstore.resolve(src_arch).is_file():
+        src_rel = f"{tab}/{sub}/sources/{name}.piskel"
+        _atomic_write(fsstore.resolve(src_rel), fsstore.resolve(src_arch).read_bytes())
     return {"role": "final", "ordinal": 1, "path": work_rel,
             "original_path": orig_rel, "ext": "png", "archived": moved,
-            **image_stats(work_bytes)}
+            "source_path": src_rel, **image_stats(work_bytes)}

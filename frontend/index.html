@@ -48,6 +48,7 @@
         <button class="screen-btn util-item" data-screen="capabilities">Capabilities</button>
         <button class="screen-btn util-item" data-screen="values">Values</button>
         <button class="screen-btn util-item" data-screen="links">Links</button>
+        <button class="screen-btn util-item" data-screen="reports" data-perm="report.view">Completion</button>
         <button class="screen-btn util-item" data-screen="export">Export</button>
         <button class="screen-btn util-item" data-screen="settings">Settings</button>
         <button class="screen-btn util-item" data-screen="jobs">Jobs</button>
@@ -71,6 +72,7 @@
   <div id="subnav-row">
     <nav id="subtab-nav"></nav>
     <button id="new-subtab-btn" class="ghost plus" data-perm="library.write" title="New subtab">+ subtab</button>
+    <button id="refresh-btn" class="ghost" title="Refresh tabs, subtabs and assets">⟳</button>
   </div>
 
   <main id="content">
@@ -110,6 +112,7 @@
   <main id="screen-capabilities" class="screen hidden"></main>
   <main id="screen-values" class="screen hidden"></main>
   <main id="screen-links" class="screen hidden"></main>
+  <main id="screen-reports" class="screen hidden"></main>
   <main id="screen-export" class="screen hidden"></main>
   <main id="screen-settings" class="screen hidden"></main>
   <main id="screen-jobs" class="screen hidden"></main>
@@ -166,6 +169,7 @@
 <script src="js/rules.js"></script>
 <script src="js/vocab.js"></script>
 <script src="js/links.js"></script>
+<script src="js/reports.js"></script>
 <script src="js/export.js"></script>
 <script src="js/settings.js"></script>
 <script src="js/users.js"></script>

@@ -22,6 +22,8 @@ gam/                      # the project folder (git clone)
 │           ├── originals/<asset-name>-v1.<origext>  # archived originals of replacements
 │           ├── refs/<asset-name>/<nn>-<stem>.png # reference images
 │           ├── previews/<asset>-<valueid8>-script.png  # generated, disposable
+│           ├── sources/<asset-name>.piskel        # editable Piskel source
+│           ├── sources/<asset-name>-v1.piskel     #   ...-vN: paired with the final's versions
 │           └── manifest.json                     # FULL subtab mirror
 ├── output/               # exports (staged, see below)
 ├── data/postgres/        # DB files; backup = copy this folder
@@ -34,9 +36,9 @@ gam/                      # the project folder (git clone)
 
 ## Rules that make the layout dependable
 
-- **Folder names are tab/subtab names; file names are asset names.**
+- **Folder names are tab/subtab names. File names are asset names.**
   Typed names are stored lowercase_underscore, so folders and
-  files carry that form too - no spaces ever reach the disk layout.
+  files carry that form too. No spaces ever reach the disk layout.
   Renaming anything moves the corresponding path in the same DB
   transaction (advisory lock per name, rollback-move on commit failure).
 - **Uploaded filenames never become paths.** References land as
@@ -44,16 +46,23 @@ gam/                      # the project folder (git clone)
   the per-asset ordinal and the stem is sanitized. The typed name is what
   appears in `finals/` and at export.
 - **Two-copy uploads.** The untouched original archives to `originals/`
-  first (fail-abort before the working copy is touched); the processed
+  first (fail-abort before the working copy is touched). The processed
   working copy lands in `finals/` and is always PNG.
 - **Replacements are versioned, never destructive.** Re-uploading a
   final (or adopting a preview) renames the slot's current working copy and
   original to `<name>-v1.<ext>`, then `-v2`, ... beside the canonical files.
   The DB, manifests, exports and refs only ever reference the versionless
-  name; the `-vN` trail is on-disk history. Renaming the asset moves the
-  trail; deleting the file row trashes it with the slot. The asset row's
+  name. The `-vN` trail is on-disk history. Renaming the asset moves the
+  trail. Deleting the file row trashes it with the slot. The asset row's
   version strip shows it and can restore any version back.
-- **Previews are disposable.** Runner jobs write `previews/`; they are
+- **Editable sources version with their final.** An asset's Piskel source
+  (`sources/<name>.piskel`, tracked by `assets.source_path`) renames to
+  `<name>-vN.piskel` with the same N as the final pair it was exported
+  from, so a version is a complete undo. Restoring a version brings its
+  source back without erasing the current one (that one is versioned
+  first). A source never sits in `finals/` or `originals/`: it is not an
+  image artifact.
+- **Previews are disposable.** Runner jobs write `previews/`. They are
   regenerated freely and only "adopt as final" copies one into `finals/`
   (the existing final + original pair is version-archived).
 - **Nothing vanishes.** Deleted asset/subtab/tab paths move to
@@ -93,15 +102,15 @@ replaced files move to `.archive/` instead of being deleted.
 
 Every subtab folder carries a `manifest.json`: a complete mirror of its DB
 state (assets with descriptions/done/targets and sort order, file metadata
-with sizes and hashes, capability payloads, floorplan maps - dimensions,
-types by name, cells, edges, in-cell placements - and the definitions of
+with sizes and hashes, capability payloads, floorplan maps (dimensions,
+types by name, cells, edges, in-cell placements) and the definitions of
 any custom capability types in use). API writes are
 rewritten **atomically after every committed mutation** by the handler that
 made the change, so a successful request always means a fresh mirror.
 
 Mirror rules:
 
-- **No uuids.** Names are the on-disk identity; `synced_at` is the only
+- **No uuids.** Names are the on-disk identity. `synced_at` is the only
   volatile field. This is what lets the rebuild prove itself: wipe the DB,
   rebuild, and the mirrors come back byte-equal. It also covers capability
   payloads: a `file_ref` `{"file_id": uuid}` is rewritten to the stable
@@ -112,9 +121,9 @@ Mirror rules:
   assets appear as names/name paths, never ids. Portal pairs are
   mirrored by partner name too.
 - Custom capability types used inside the subtab are embedded (`types`),
-  including the subtab's own entry type; built-ins are referenced by
+  including the subtab's own entry type. Built-ins are referenced by
   `builtin_key` since migrations reseed them.
-- Renames and moves re-sync both endpoints; deleting a subtab moves its
+- Renames and moves re-sync both endpoints. Deleting a subtab moves its
   mirror into `.deleted/` with the folder.
 
 Recovery tooling (Settings screen, admin API):
@@ -123,7 +132,7 @@ Recovery tooling (Settings screen, admin API):
 |---|---|
 | `GET /api/admin/integrity` | read-only audit: dead links, strays, drift, size/sha, dangling `file_ref` / `obj_ref` targets, plus `manifest_missing` / `manifest_invalid` / `manifest_stale` |
 | `POST /api/admin/manifests/sync-all` | re-mirror every subtab (adopts pre-M6 libraries, repairs write gaps) |
-| `POST /api/admin/rebuild` | **DB ← disk**: adopt the library as truth (queued `rebuild` job); recreates tabs/subtabs/assets/files/capabilities + missing custom types from the mirrors, infers folders that have no mirror, quarantines offenders to `library/_invalid/` (never deletes), reports orphan DB rows |
+| `POST /api/admin/rebuild` | **DB ← disk**: adopt the library as truth (queued `rebuild` job). Recreates tabs/subtabs/assets/files/capabilities + missing custom types from the mirrors, infers folders that have no mirror, quarantines offenders to `library/_invalid/` (never deletes), reports orphan DB rows |
 
 Because text bodies and entries live only in the DB and these mirrors, the
 mirror IS the archive for non-image data: losing `data/postgres/` costs a

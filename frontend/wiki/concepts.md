@@ -5,27 +5,28 @@
 **Tab → subtab → asset.** Assets always live in a subtab.
 
 - Tabs are organizational and start empty. Creating a tab asks a name
-  (plus a kind used only to prefill subtab creation); it creates no
+  (plus a kind used only to prefill subtab creation). It creates no
   subtab and no folders. A tab with zero subtabs shows buttons for
   creating an image, text, or blank subtab.
-- A subtab has a `kind` (`image`, `text`, `blank`, or `floorplan`), a
-  `display` (`list` or `gallery`), and a `config` jsonb whose only shipped
-  key is `process_policy` (`quantize` / `colors` / `dither`), applied
-  whenever the save pipeline writes a working copy (upload,
+- A subtab has a `kind` (`image`, `text`, `blank` or `floorplan`), a
+  `display` (`list` or `gallery`) and a `config` jsonb. The only shipped
+  config key is `process_policy` (`quantize` / `colors` / `dither`). It
+  applies whenever the save pipeline writes a working copy (upload,
   transform/reset, adopt). Subtab folders are created under `library/`
-  when the subtab is.
+  with the subtab.
 ![Subtab bar with kind labels and menu buttons](img/m02-subtab-bar.png)
 
 ![Gallery display subtab with icon assets](img/r09-gallery-display.png)
 
-- An asset has a name, description, sort order, optional target size
-  (`target_w`/`target_h`, 0 < n ≤ 16384, NULL = native), and a `done`
-  review checkbox.
-- An asset's final art is one slot, and replacing it is never destructive: the superseded working copy + original stay on disk as
+- An asset has a name, description, sort order and a `done` review
+  checkbox. It can also carry a target size (`target_w`/`target_h`,
+  0 < n ≤ 16384, NULL = native).
+- An asset's final art is one slot. Replacing it is never destructive.
+  The superseded working copy and original stay on disk as
   `<name>-v1.*`, `-v2.*`, ... beside the canonical file, and the DB keeps
-  pointing at the versionless name. The asset row's `versions:` strip under
-  the image cycles the preview through them and can restore any one (which
-  archives today's content as the next version).
+  pointing at the versionless name. The asset row's `versions:` strip
+  under the image cycles the preview through them. It can restore any one,
+  which archives today's content as the next version.
 
 ![Version strip under a final with the restore button](img/m07-version-strip.png)
 
@@ -34,16 +35,16 @@
 ## Identity rules (the schema constitution)
 
 - `id` is an immutable uuid. It never appears in filenames or in
-  game-facing JSON (`animations.json`, `text/*.json`, and the library
-  mirrors are uuid-free by rule); the export run's `manifest.json` does
-  record internal ids, as a reference of what was written.
+  game-facing JSON (`animations.json`, `text/*.json` and the library
+  mirrors are uuid-free by rule). The export run's `manifest.json`
+  records internal ids as a reference of what was written.
 - The typed `name` is mutable and IS the export filename. Names are
-  stored as machine keys: NFC-normalized, trimmed, lowercase,
-  with runs of spaces folded to one underscore - type `Hero Idle` and it
-  is stored, filed and exported as `hero_idle` (the row input then shows
-  the stored form). Uniqueness is case-insensitive (`lower(name)`)
-  within its scope: tabs globally, subtabs within a tab, assets within
-  a subtab. One shared validator enforces it (see [API protocol](api.md)).
+  stored as machine keys: NFC-normalized, trimmed, lowercase, with runs
+  of spaces folded to one underscore. Type `Hero Idle` and it is stored,
+  filed and exported as `hero_idle`. The row input then shows the stored
+  form. Uniqueness is case-insensitive (`lower(name)`) within its scope:
+  tabs globally, subtabs within a tab, assets within a subtab. One shared
+  validator enforces it (see [API protocol](api.md)).
 - There are no denormalized copies. Anything needing a name resolves it
   at read/export time.
 - Every foreign key declares its ON DELETE: owned children CASCADE,
@@ -54,27 +55,27 @@
 ## Capabilities: types and instances
 
 A **capability type** describes a form: a name, `cardinality`
-(`one` or `many`), a `field_schema` (ordered typed field definitions),
-`shows_on` (which subtab kinds it appears on), optionally an `output_kind`
-(`image` or `json`) and a `runner` (`godot` or `python`; `pil` is
-reserved-dead - kept only in the CHECK, not usable; see
-[Script runners](scripts.md)).
+(`one` or `many`), a `field_schema` (ordered typed field definitions)
+and `shows_on` (which subtab kinds it appears on). It can also carry an
+`output_kind` (`image` or `json`) and a `runner` (`godot` or `python`).
+`pil` is reserved-dead: kept only in the CHECK, not usable. See
+[Script runners](scripts.md).
 
 A **capability instance** (a "+" click on an asset) attaches a labeled
-`payload` object to one asset, validated against its type's schema by the
-same rules server-side and client-side. Instances carry `approved` and
-`sort_order`. Uniqueness: `(asset, type, label)`.
+`payload` object to one asset. The payload is validated against its
+type's schema by the same rules server-side and client-side. Instances
+carry `approved` and `sort_order`. Uniqueness: `(asset, type, label)`.
 
 - **Global types** are created in the Capabilities screen. Built-ins are
   delete-protected but fully editable.
 - **Owned types** belong to one subtab (`owner_subtab_id`) and die with
-  it. A blank subtab always owns a `many` entries type (its rows ARE
+  it. A blank subtab always owns a `many` entries type (its rows are
   capability instances, the events-manager pattern generalized). An
   image/text subtab owns a `one` fields type only when a schema was
   supplied through a template or explicit `entry_fields`.
 - **Built-ins seeded**: `text_body`, `godot_script`, `sprite_strip`,
   `animation_clip`, `palette`, `tags`, and **Event** (`event`, the text +
-  blank record type). Art built-ins show on image subtabs only; text
+  blank record type). Art built-ins show on image subtabs only. Text
   body and tags show everywhere.
 
 ![Capabilities screen listing built-in and custom types](img/r06-capabilities.png)
@@ -88,11 +89,11 @@ Each asset row has one horizontal row of quick-add buttons: `+ text body`,
 `+ godot script`, plus `+ more…` for user types and `many` caps. They
 POST an empty payload made valid by starter defaults. Singleton ("one")
 quick-adds hide once present. **API-level auto-seeding:** creating an
-asset already attaches a starter set by subtab kind - `tags` on image
-and text assets, plus a `text_body` on text assets, plus the owned
-fields singleton when the subtab defines one (blank subtabs seed
+asset already attaches a starter set by subtab kind. Image and text
+assets get `tags`, text assets also get a `text_body`, and the owned
+fields singleton appears when the subtab defines one (blank subtabs seed
 nothing). API/MCP clients must PATCH those existing instances, not POST
-duplicates - a second `one`-cardinality instance is a 409. Adding an
+duplicates. A second `one`-cardinality instance is a 409. Adding an
 `animation_clip` to an asset
 without a `sprite_strip` seeds the strip automatically (API-level, so
 every client gets it). `+ animation` auto-labels clips "clip N".
@@ -100,20 +101,20 @@ every client gets it). `+ animation` auto-labels clips "clip N".
 ### Animation viewer
 
 The `sprite_strip` and `animation_clip` blocks each carry a `▶ view`
-button. It opens a canvas previewer inside the block: the
-strip view plays the **standby frame** by default and can switch to the
-full strip or any clip mapped on the asset; a clip view plays just that
-clip. The preview reads your **live edits** - changing frames, frame
-size, rows, frames per row, offsets, padding, standby index, loop, or a
-clip's start/duration re-renders the canvas instantly, so you can tune
-the grid until the frames line up before anything is saved. The strip
-schema fields: `Frames`, `Frame size`, sheet offsets, frame padding,
+button. It opens a canvas previewer inside the block. The strip view
+plays the **standby frame** by default and can switch to the full strip
+or any clip mapped on the asset. A clip view plays just that clip. The
+preview reads your **live edits**: changing frames, frame size, rows,
+frames per row, offsets, padding, standby index, loop or a clip's
+start/duration re-renders the canvas instantly. You can tune the grid
+until the frames line up before anything is saved. The strip schema
+fields: `Frames`, `Frame size`, sheet offsets, frame padding,
 `Frames per row (0=single)`, `Rows (0=auto)` (auto = ceil(frames / per
-row)), `Standby frame`, `Loop` (the strip-wide default; a clip's own
-Loop wins during clip playback), `Play direction` (frames traverse the
-grid along rows, or down columns when `vertical` - a run that hits the
-sheet edge continues in the next row/column, and past the last cell it
-wraps back to the start). The info line under the canvas states that
+row)), `Standby frame`, `Loop` (the strip-wide default, but a clip's own
+Loop wins during clip playback), `Play direction`. Frames traverse the
+grid along rows, or down columns when `vertical`. A run that hits the
+sheet edge continues in the next row or column, and past the last cell
+it wraps back to the start. The info line under the canvas states that
 traversal (`→ horizontal` / `↓ vertical`). `⊞ detect size` measures the
 final image against the current grid and fills `Frame size` for you.
 
@@ -124,6 +125,33 @@ final image against the current grid and fills `Frame size` for you.
 ![Animation clip block with its own viewer](img/m12-animation-clip.png)
 
 ![Vertical strip with direction set](img/m11b-strip-direction.png)
+
+### Pixel editing in Piskel
+
+The final art row's pencil button opens the asset in a Piskel editor served
+by the same app (`/piskel-edit.html?asset=<id>`). What you edit is the
+asset's **editable source**, a `.piskel` document that keeps layers,
+frames, fps and palette, not a flattened PNG. It reopens exactly where you
+left it.
+
+- Opening order: the saved source first. If there is none, the final PNG
+  is loaded, and an asset with `sprite_strip` settings is split into frames
+  with that same grid math. Otherwise the image opens as one frame.
+- Saving follows Piskel's own split, with a SAVE TO GAM SERVER section in
+  the save menu. Save as .piskel writes the editable source and leaves the
+  final alone (a draft can be ahead of the published art). Save
+  spritesheet as .png renders the current framesheet as the asset's final
+  art through the normal non-destructive upload, and the previous final
+  plus its source become `-vN` together. Save frame as .png does the same
+  with only the frame in view. The columns and rows fields are the export panel's
+  spritesheet layout, one value shown in both places.
+- The export panel keeps Piskel's native behavior: it downloads the file
+  (PNG sheet with your chosen layout, GIF, ZIP, C file).
+- After Save spritesheet as .png you are asked whether to update the sprite strip
+  settings to match the saved sheet (frame size, count, rows).
+
+The editor is a fork kept in `piskel/` and built into the image, so no
+Node toolchain is needed on your machine.
 
 ### Tags
 
@@ -136,15 +164,15 @@ vocab value. The payload stores the list under `values`.
 ### Event records
 
 The seeded Event type holds one flow: a `segments` group. Each segment is
-`{kind, text, image, target, param, amount, weight, children}` where
-`kind` comes from the `event_segment_kind` vocab (text, requirement,
-choice, outcome, effect; mint a new vocab value and the editor offers
-it), `image` is a file_ref and `target` an obj_ref.
+`{kind, text, image, target, param, amount, weight, children}`. `kind`
+comes from the `event_segment_kind` vocab (text, requirement, choice,
+outcome, effect). Mint a new vocab value and the editor offers it.
+`image` is a file_ref and `target` an obj_ref.
 Nesting runs 4 deep through `children`. Prose is a leading `text`
 segment. Migration 013 converted the older
-choices/outcomes/consequences columns into this shape; migration 015
-renamed the kind `consequence` to `effect`; migration 018 added the
-per-segment image field at every depth; 022 added the target field.
+choices/outcomes/consequences columns into this shape. Migration 015
+renamed the kind `consequence` to `effect`. Migration 018 added the
+per-segment image field at every depth. 022 added the target field.
 
 The editor trims the slots per kind, because each field has one job:
 
@@ -157,20 +185,20 @@ The editor trims the slots per kind, because each field has one job:
 | `effect` | the actual mutation, rendered `→ <var> <amount>` | `param` = which game variable, `amount` = value (number = delta, string = assignment, bool = set-to), optional `target` = whose variable |
 
 So the **effect** row is where the game's variables change: `param` names
-the variable, `amount` is its **value slot**. Outcomes roll; they carry no
+the variable, `amount` is its **value slot**. Outcomes roll. They carry no
 variable edits. `param` is a **registered value**: a vocab
-field on the `game_var` namespace, rendered as a dropdown with an inline
-mint option on gate/effect rows and the leaf chips; each option shows its
-registered type in parentheses - `gold (numeric)` - to guide the pick
-(unregistered legacy values stay plain). Minting from a flow
+field on the `game_var` namespace. It renders as a dropdown with an
+inline mint option on gate/effect rows and the leaf chips. Each option
+shows its registered type in parentheses, `gold (numeric)`, to guide the
+pick. Unregistered legacy values stay plain. Minting from a flow
 row asks for a name **and a type** (numeric/string/boolean). Registered
-vars are **typed**: the `amount` widget follows the var's kind
-- number input for `int`, text for `string`, a true/false picker for
-`bool` - and an amount whose JSON type contradicts the registered kind
+vars are **typed**. The `amount` widget follows the var's kind: a number
+input for `int`, text for `string`, a true/false picker for `bool`. An
+amount whose JSON type contradicts the registered kind
 rejects 422 `var_type`. An empty value is always valid (untyped no-op
-rows exist). Unregistered names are rejected (422 `vocab_unknown`); an
-empty param stays valid. GAM stores the name and never interprets it -
-your game runtime assigns the meaning. The Values screen lists every
+rows exist). Unregistered names are rejected (422 `vocab_unknown`). An
+empty param stays valid. GAM stores the name and never interprets it.
+Your game runtime assigns the meaning. The Values screen lists every
 variable with its kind and usage counts, and renaming one cascades into
 every event that references it. Custom kinds keep the full row: the same
 slots, your own reading. With a `target`, the same variable name is read
@@ -181,27 +209,27 @@ active", while an untargeted row is the global/player reading.
 
 ### Targeting an object (obj_ref)
 
-Any obj_ref field - the Event `target` slot or a custom type's field -
+Any obj_ref field (the Event `target` slot or a custom type's field)
 stores exactly one `{"obj_id": uuid}` naming a **tab, subtab or asset**
 from anywhere in the library. The row's picker is a cascade, so only
 existing objects are pickable: **Tab ▾** (the whole tab is then the
 target), then **Subtab ▾**, then **Asset ▾** (assets load lazily per
-subtab); ✕ clears. The uuid is immutable, so renames never break the
-relationship - the mirror re-syncs the uuid-free name path
+subtab). ✕ clears. The uuid is immutable, so renames never break the
+relationship. The mirror re-syncs the uuid-free name path
 (`"obj_path": "Characters/NPCs/npc1"`, depth = kind) and the export
 carries the fresh names. Saving with an unknown id rejects 422
-`ownership`; deleting the target later is allowed by design (no
-blockade) - Settings → Library integrity reports `dangling_obj_ref` for
-every payload still pointing at the hole. Reads: `GET /api/objects?q=`
+`ownership`. Deleting the target later is allowed by design (no
+blockade), and Settings → Library integrity reports `dangling_obj_ref`
+for every payload still pointing at the hole. Reads: `GET /api/objects?q=`
 (search) and `GET /api/objects/{id}` (resolve for re-display).
 
 ![Custom quest field with the object target cascade](img/m14-objref-cascade.png)
 
 ### Targeting an image (file_ref)
 
-Any file_ref field - the Event `image` slot, a script's `base_file`, or a
-custom type's field - renders as a **searchable library picker**, not a
-per-asset dropdown. Type a name; results are labelled
+Any file_ref field (the Event `image` slot, a script's `base_file`, or a
+custom type's field) renders as a **searchable library picker**, not a
+per-asset dropdown. Type a name. Results are labelled
 `tab / subtab / asset · role · file` across the whole library, so an
 event or script can point at art that lives in another tab. The value is
 stored as `{"file_id": uuid}` (a file row survives every rename), shown
@@ -216,23 +244,23 @@ segments that carry an image show a small `· <file>` chip. See
 A `floorplan` subtab turns each asset into a **cell map**. The editor is a
 canvas with three layers over the same grid:
 
-- **Cells** - one object type per cell, add-only: painting replaces, and
+- **Cells.** One object type per cell, add-only: painting replaces, and
   the eraser deletes (absence is "void", nothing is stored for empty
   space). A cell type with `auto_wall` puts an edge object on its
   perimeter as you paint, using its own default wall type, the plan's
-  default, or nothing. Open ground generates no walls itself, but open
-  next to walled still gets the walled neighbour's wall.
-- **Between cells** - one object per cell border (a wall, a doorway, a
+  default, or nothing. Open ground generates no walls itself. Open
+  ground next to a walled cell still gets the walled neighbour's wall.
+- **Between cells.** One object per cell border (a wall, a doorway, a
   window, or anything you invent). Pick a type, then Add or Remove, then
   click two adjacent cells. Removal is scoped to the selected type, so a
   door type can be erased without touching the wall beside it. Erasing a
   cell erases its borders.
-- **In-cell** - decorations or functional markers drawn as a glyph in the
+- **In-cell.** Decorations or functional markers drawn as a glyph in the
   cell. Up to four per cell, laid out as center, halves, or quadrants.
   `single` places one, `many` places one independent copy per selected
   cell, `large` places one object spanning the selection with a letter per
   cell (`1a`, `1b`, ...). Each can be tied to another asset in the library.
-- **Portals** - a fourth marker layer: a named cell marker with an optional
+- **Portals.** A fourth marker layer: a named cell marker with an optional
   label and at most one partner, in the same plan or another one. Names are
   library-wide unique. The pair shares one colour (stored once on the
   link, never copied to both ends). Deleting a plan unlinks its partner.
@@ -252,7 +280,7 @@ canvas with three layers over the same grid:
 The **object library is global**: a type has a tag, a category
 (`cell` / `edge` / `overlay`), a colour from the picker, an optional glyph,
 and an optional linked asset (a texture, a scene, wall art). **Palettes**
-are named saved selections of library objects - applying one unions its
+are named saved selections of library objects. Applying one unions its
 types into the plan, so a plan can borrow from any palette in any tab.
 
 ![Editor side panel with cell, edge and in-cell type rows](img/m42-floorplan-side-tools.png)
@@ -265,11 +293,11 @@ Every layer row is relational (`floorplan_object_types`,
 `floorplan_palettes`, `floorplan_palette_types`, `floorplan_asset_types`,
 `floorplans`, `floorplan_cells`, `floorplan_edges`,
 `floorplan_placements`), keyed by uuid and constrained by real foreign
-keys. Names are the export identity, ids never leave the DB. Editing a
-shared type from one floorplan's editor asks first: propagate
+keys. Names are the export identity. Ids never leave the DB. Editing a
+shared type from one floorplan's editor asks first. You can propagate
 the change to every floorplan using it, or split off a copy under a new
-unique key for this floorplan only (its cells, edges and placements are
-repointed; palettes and other plans keep the original). A linked
+unique key for this floorplan only. Its cells, edges and placements are
+repointed. Palettes and other plans keep the original. A linked
 asset is protected by `ON DELETE RESTRICT`: deleting it answers "in use by
 N floorplan object type(s): ..." until you unlink it.
 
@@ -286,11 +314,11 @@ read, never a stored copy).
 
 Filters run across the top of the screen: **Tab** (links whose source or
 target is in that tab), **Source type** (Event or a custom capability type),
-**Link kind** (the Event segment kind - `effect`, `requirement`, `choice`,
+**Link kind** (the Event segment kind: `effect`, `requirement`, `choice`,
 `outcome`, `text`, a custom kind, or `field` for a plain custom obj_ref field),
 **Target** (asset / subtab / tab / dangling), **Status** (live or dangling
 only), and a free-text **Search** over names and paths. Diagram and Table are
-two views of the same filtered rows; edge labels can be switched off, and zoom
+two views of the same filtered rows. Edge labels can be switched off, and zoom
 buttons resize the canvas.
 
 The diagram groups nodes into columns by tab and boxes by subtab. Asset nodes
@@ -310,7 +338,7 @@ clickable source and target buttons.
 
 Each asset row also carries a smaller **Links** panel with that asset's
 outbound and inbound links, plus **open map ↗** which focuses the full
-screen on it. Deleting a target never blocked the delete; the
+screen on it. Deleting a target is never blocked. The
 map shows the dangling edge instead.
 
 ![Asset row links panel with outbound links and open map button](img/m20-asset-links-panel.png)
@@ -322,19 +350,19 @@ registry: small key+value rows, case-insensitively unique per
 namespace (enforced in the API layer), one validation path. Event
 `param` fields read the `game_var` namespace, so every variable the
 effects gate or edit is listed and counted on the Values screen. The
-`game_var` namespace is also the **typed** one: each
-registered variable carries a kind - `int`, `string`, or `bool` - stored
-as a `vocab_entry_types` row (migration 020) beside it, visible on the
-Values screen, mintable with the value, and changeable only while the
+`game_var` namespace is also the **typed** one. Each registered variable
+carries a kind (`int`, `string` or `bool`) stored as a
+`vocab_entry_types` row beside it (migration 020). The kind is visible on
+the Values screen, mintable with the value, and changeable only while the
 variable is unused (409). Any namespace can carry a kind row, but only
 `game_var` kinds are enforced. A vocab
-namespace needs no registration: posting its first value creates it, or
-so does giving it a description - a non-empty description
+namespace needs no registration: posting its first value creates it.
+Giving it a description does the same. A non-empty description
 keeps an as-yet-empty namespace listed, which is exactly what the Values
-screen's **+ new namespace** card does: name + first value + an optional
+screen's **+ new namespace** card does: name, first value and an optional
 "what is this table for" comment. **Comments:** every card
 header has an editable description (what the namespace is for and what
-points at it) and every value row an optional note (what that variable
+points at it). Every value row has an optional note (what that variable
 means, e.g. `coins = player money, spent in shops`). Both are plain
 metadata: they never enter payloads or export trees, and renaming a
 value keeps its note. The note also surfaces as the dropdown option
@@ -343,21 +371,21 @@ tooltip when picking the value in any form.
 **How a namespace gets used:** it is the option list that `vocab`/`tags`
 fields of capability types and templates point at. In the field designer,
 set a field's type to `vocab` (or `tags`), then pick the namespace from
-the dropdown it now shows - the existing namespaces are listed, and
+the dropdown it now shows. Existing namespaces are listed, and
 typing a new name still creates one. A field with no explicit vocab name
 reads the namespace of its own key (a tags field without one defaults to
 `tags`). Three namespaces are app structure (`event_segment_kind`,
-`play_direction`, `text_format`): the Values screen
-(`GET /api/vocab?manageable=1`) hides their built-in option rows, and a
-structural card only reappears when you mint a custom value into it -
+`play_direction`, `text_format`). The Values screen
+(`GET /api/vocab?manageable=1`) hides their built-in option rows. A
+structural card only reappears when you mint a custom value into it, and
 the inline event-form kind minting uses exactly that path. The raw
 listing and the per-namespace endpoint stay complete for API clients.
 The "── custom ──" option in the UI posts a new value and refreshes the
 control. Built-in values are delete-protected,
-and in-use values cannot be deleted (409) - rename them instead.
+and in-use values cannot be deleted (409). Rename them instead.
 Renaming a registered value cascades through every payload that
 references it and re-syncs the touched subtab mirrors, server-side in
-one transaction; never hand-edit payloads to rename a variable.
+one transaction. Never hand-edit payloads to rename a variable.
 
 ![Values card for the game_var namespace with typed rows](img/m21-values-card.png)
 
@@ -365,7 +393,7 @@ one transaction; never hand-edit payloads to rename a variable.
 
 ## Subtab templates
 
-`subtab_templates` store a name, kind, and `field_schema`. Saved from a
+`subtab_templates` store a name, kind and `field_schema`. Saved from a
 subtab's menu (snapshot of its owned schema) or the Capabilities screen,
 they apply at subtab creation via `template_id`. They never mutate
 existing subtabs.
@@ -384,13 +412,35 @@ Predicates: `file_role_present`, `capability_present`,
 `capability_unapproved`, `field_null`, `field_empty`, `field_equals`,
 `tag_in`. Effect is `grey` (dimmed, excluded from ready counts) or
 `collapse` (done rows auto-collapse). The server reports live counts via
-a preview endpoint while you build rules; the asset list answers with
-server-decided verdicts - with rules saved, each row carries
+a preview endpoint while you build rules. The asset list answers with
+server-decided verdicts. With rules saved, each row carries
 `rule: {grey, collapse}` and the client renders it.
 
 ![Asset row head with the done checkbox ticked](img/m17-done-approved-rowhead.png)
 
 ![Greying rules builder card in Settings](img/m29-settings-greying.png)
+
+## Approval history and the completion report
+
+Every flip of a review flag is appended to `approval_events` with its
+timestamp, actor and grouping context (tab, subtab, asset, capability
+type, file role). Content replacements that invalidate an approval (a new
+final upload, a version restore, adopting a preview) log the revoke with
+no actor. Rebuild repairs restore state without logging.
+
+Utilities → Completion reads it through `GET /api/reports/completion`.
+Current completion is always shown. Picking a period adds gained/lost/net
+and a rate per group, a bucketed series with cumulative net, and an as-of
+snapshot rebuilt from the latest decision per entity. Events written by
+the migration 031 backfill are flagged and can be included, excluded or
+isolated. Rows group by tab, subtab, type and optionally person. The type
+is the measure's own identity: capability type for values, file role for
+files. Person grouping puts approved rows under their approver and the
+rest under (unassigned).
+
+The report is read-only. It is gated by `report.view` and narrows to the
+tabs the account can view. Nothing reaches the library, the manifests or
+the export tree.
 
 ## Deletion safety
 
@@ -406,7 +456,7 @@ tabs per-subtab buttons.
   This applies to reassign mode too, since owned entry instances are
   purged either way.
 - DB rows purge fully via declared cascades. Library paths go to
-  `library/.deleted/<label>-<timestamp>/`, they do not vanish.
+  `library/.deleted/<label>-<timestamp>/`. They do not vanish.
 - A capability type with instances cannot be deleted (FK RESTRICT reports
   how many assets use it). Built-ins are never deletable.
 
@@ -418,11 +468,11 @@ See [On-disk layout](storage.md) for the trash mechanics and
 ## Accounts and permissions
 
 Sign-in is multi-user. The first startup seeds one admin account from
-`GAM_USER`/`GAM_PASSWORD`; that admin then creates everyone else on
+`GAM_USER`/`GAM_PASSWORD`. That admin then creates everyone else on
 Settings → Users. Passwords are salted PBKDF2 hashes in the `users` table.
 The environment pair stops mattering after the seed.
 
-Permissions are per-account checkboxes, not fixed roles. Seventeen keys
+Permissions are per-account checkboxes, not fixed roles. Eighteen keys
 live in one registry (`app/gam/perms.py`, served at `GET /api/perms`):
 
 | Area | Write key | Delete key |
@@ -433,16 +483,17 @@ live in one registry (`app/gam/perms.py`, served at `GET /api/perms`):
 | Values registry (variables, tags, annotations) | `vocab.write` | `vocab.delete` |
 
 Standalone keys: `review.approve` (mark done / approve files and
-capabilities; records the approving username,), `run.godot`,
-`run.python` (executing scripts, see [Script runners](scripts.md)),
-`export.run`, `export.prune`, `settings.write` (rules + bulk un-verify),
-`admin.rebuild`, `admin.backup` (the db-dump carries the users table),
-`users.manage`. `*` covers everything, including keys added in future
-versions, and the admin holds `*`.
+capabilities, records the approving username), `report.view` (the
+completion report), `run.godot`, `run.python` (executing scripts, see
+[Script runners](scripts.md)), `export.run`, `export.prune`,
+`settings.write` (rules + bulk un-verify), `admin.rebuild`, `admin.backup`
+(the db-dump carries the users table) and `users.manage`. `*` covers
+everything, including keys added in future versions, and the admin holds
+`*`.
 
 Tab access is a second axis. An account is either "all tabs"
 (including tabs created later) or has per-tab `view` / `edit` grants. No
-grant means the tab is hidden. `view` allows reads; `edit` allows writes
+grant means the tab is hidden. `view` allows reads. `edit` allows writes
 inside that tab. Area permissions still apply, and deletes still need the
 matching delete key. Export preview/run is limited to all-tabs accounts.
 New accounts start with no tab access.
@@ -453,9 +504,10 @@ The rules that make this predictable:
 
 - **Reads are free (within scope).** Every signed-in account can read the
   tabs it can see, except the account list itself (`GET /api/users` needs
-  `users.manage`). Tab scope decides which tabs exist for that account; a
-  read-only browsing account is one with no write boxes ticked and view
-  access to the tabs it should see.
+  `users.manage`) and the completion report (`report.view`). Tab scope
+  decides which tabs exist for that account. A read-only browsing account
+  is one with no write boxes ticked and view access to the tabs it should
+  see.
 - **One check, three entry points.** The middleware grades every `/api/`
   request against the route table. MCP tools call REST in-process and
   re-enter the same middleware, so the web UI, the HTTP API, and MCP

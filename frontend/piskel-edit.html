@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GAM - edit in Piskel</title>
+<link rel="stylesheet" href="style.css">
+<script src="js/theme.js"></script>
+<style>
+  body.pe-body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+  #pe-bar { display: flex; align-items: center; gap: 10px; padding: 6px 10px;
+            border-bottom: 1px solid var(--line); background: var(--panel);
+            min-height: 38px; box-sizing: border-box; }
+  #pe-title { font-weight: 600; }
+  #pe-status { font-size: 12px; }
+  #pe-status.error { color: var(--danger, #e5534b); }
+  #pe-hint { font-size: 12px; }
+  #pe-frame { flex: 1; width: 100%; border: 0; display: block; }
+  #pe-fail { margin: 40px auto; max-width: 560px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body class="pe-body">
+<div id="pe-bar">
+  <span id="pe-title">Piskel</span>
+  <span id="pe-status"></span>
+  <span class="spacer" style="flex:1"></span>
+  <span id="pe-hint" class="dim">Save: source or final to GAM · Export: native download</span>
+  <a class="ghost" href="/" id="pe-back">back to GAM</a>
+</div>
+<iframe id="pe-frame" src="piskel/index.html" title="Piskel editor" class="hidden"></iframe>
+<div id="pe-fail" class="card hidden"></div>
+<script src="js/piskel-edit.js"></script>
+</body>
+</html>

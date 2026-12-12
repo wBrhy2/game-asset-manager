@@ -1,7 +1,7 @@
 # Script runners
 
 Capability types can carry executable generators. The type's `runner`
-column decides what "run" means; the payload's `script` field holds the
+column decides what "run" means. The payload's `script` field holds the
 code.
 
 | runner | Engine | Job kind |
@@ -63,7 +63,7 @@ script NEVER hardcodes library paths:
 }
 ```
 
-All paths are absolute; `final`/`base` are `null` when absent. They are
+All paths are absolute. `final`/`base` are `null` when absent. They are
 resolved from immutable ids AT RUN TIME, so renames of the referencing
 or referenced asset never break the script. Reading it:
 
@@ -79,9 +79,9 @@ ctx = json.load(open(os.environ["GAM_CTX"]))
 ## Targeting inputs
 
 - **`base_file`** (file_ref field, rendered as a searchable picker):
-  type a name, pick `tab / subtab / asset · role · file` from ANY tab;
-  it arrives as `--base` and as `ctx["base"]`. Stored as `{"file_id":
-  uuid}` - a file row, which survives every rename.
+  type a name, pick `tab / subtab / asset · role · file` from ANY tab.
+  It arrives as `--base` and as `ctx["base"]`. The value is stored as
+  `{"file_id": uuid}`, a file row that survives every rename.
 - **Named inputs** (`inputs` group field on the built-in script type, or
   any user type): rows of `{alias, file}` resolved into
   `ctx["inputs"][alias]`. Use this when a script composites several
@@ -93,7 +93,7 @@ The PNG registers (or updates) a `preview` file row with provenance
 `source_value_id = <cap value id>`. Preview paths are
 `<tab>/<sub>/previews/<asset>-<valueid8>-script.png`, one per capability
 INSTANCE, so a godot and a python script on the same asset never collide.
-Re-running updates the same row; `approved` resets to false. The run
+Re-running updates the same row. `approved` resets to false. The run
 widget prints exactly where the file lives.
 
 ![Godot script block with run status and output paths](img/m16-script-run-widget.png)
@@ -105,8 +105,8 @@ Two explicit, non-mandatory promotion steps:
   preserving the two-copy rule. This OVERWRITES the working art.
 - **Add as image** (`POST /api/files/{id}/add_image`) copies preview → a
   NEW `reference` image in the asset's image list
-  (`refs/<asset>/<nn>-<label|script>.png`). Nothing existing is touched;
-  re-adding accumulates numbered slots. Use it when the script derives a
+  (`refs/<asset>/<nn>-<label|script>.png`). Nothing existing is touched.
+  Re-adding accumulates numbered slots. Use it when the script derives a
   variant rather than replacing its source.
 
 ![Job log from a finished script render](img/m34-job-log.png)
@@ -115,12 +115,12 @@ Two explicit, non-mandatory promotion steps:
 
 ## Rename and delete safety for references
 
-Payloads keep `file_id`; library `manifest.json` mirrors keep
-`{"file_path": ...}` (uuid-free by design, resolved back at rebuild);
+Payloads keep `file_id`. Library `manifest.json` mirrors keep
+`{"file_path": ...}` (uuid-free by design, resolved back at rebuild).
 `output/text/*.json` keeps
 `{"ref": "<tab>/<sub>/<asset>", "role": "...", "file": "<export path or null>"}`.
 Deleting a file leaves a `dangling_ref` finding in Settings → Library
-integrity - repair by editing the payload.
+integrity. Repair by editing the payload.
 
 ## Failure isolation
 
@@ -129,7 +129,7 @@ Poison scripts fail alone. Each script is its own job:
 while the subprocess runs, attempt counter, cooperative cancel
 (`cancel_requested`), full stdout/stderr tail in `jobs.log`. A crashing
 script never stops a batch (`POST /api/jobs/render` queues the whole
-scope; the Jobs screen shows per-job status).
+scope, and the Jobs screen shows per-job status).
 
 ## Derivation is the documented default
 
@@ -143,8 +143,8 @@ is a minimal working renderer you can edit in place.
 User-authored scripts execute as the container process: no sandbox, no
 per-user filesystem limits, with reach into `library/`, `output/`, the
 database, and the LAN. The login is the boundary, split by
-function: executing scripts is gated per engine behind the
-`run.godot` / `run.python` permission keys, so accounts without them
+function. Executing scripts is gated per engine behind the
+`run.godot` / `run.python` permission keys. Accounts without them
 (helpers, agents) cannot execute through any entry point. Grant run keys
 only to people who may as well hold a shell on the host. Keep deployments
 LAN-only and never publish port 8420 (see [Running & ops](ops.md)).

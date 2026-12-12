@@ -8,3 +8,5 @@ docs/
 .env.*
 **/__pycache__/
 .pytest_cache/
+piskel/node_modules/
+piskel/dest/

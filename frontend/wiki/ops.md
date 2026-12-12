@@ -7,11 +7,11 @@ one-shot setup service:
 
 | Service | Image | Notes |
 |---|---|---|
-| `db` | `postgres:16-alpine` | never published; healthcheck `pg_isready`; data in `./data/postgres` |
+| `db` | `postgres:16-alpine` | never published, healthcheck `pg_isready`, data in `./data/postgres` |
 | `app` | CI image `ghcr.io/wbrhy2/game-asset-manager:main` | **never builds**, port mapping literal `8420:8420`, `pull_policy: missing` |
-| `mdns` | same CI image | **never builds**, `network_mode: host`, no volumes; the announcer sidecar - announces `gam-<stack>.local`, silence it with `GAM_MDNS=off` or by dropping the service |
+| `mdns` | same CI image | **never builds**, `network_mode: host`, no volumes. The announcer sidecar announces `gam-<stack>.local`. Silence it with `GAM_MDNS=off` or by dropping the service |
 | `remote-init` | same CI image | one-shot: copies the Tailscale entry script and serve config from the image into the `remoteconf` named volume. No host folder to prepare |
-| `tailscale` | `tailscale/tailscale:stable` | starts with every `up`, **inert until two consents hold**: hardened passwords and the Settings toggle. The collaborator sidecar - joins YOUR tailnet and serves the app over TLS, no host port, no shipped keys, no host file to create |
+| `tailscale` | `tailscale/tailscale:stable` | starts with every `up`, **inert until two consents hold**: hardened passwords and the Settings toggle. The collaborator sidecar joins YOUR tailnet and serves the app over TLS, with no host port, no shipped keys and no host file to create |
 
 App start-up: waits for the DB (`GAM_DB_WAIT_S`, default 60), applies
 `app/migrations/NNN_*.sql` in order, creates `library/`, `output/`, and
@@ -28,15 +28,15 @@ Pin a build by setting the service's image tag to CI's short-sha tag
 (overlay with `build:` + source mounts).
 
 **On the home deployment the stack runs on the NAS (OMV) through the
-Compose UI; only the user updates stacks there.** OMV gotcha: a Compose
+Compose UI. Only the user updates stacks there.** OMV gotcha: a Compose
 service runs from `/srv/compose/<service>/`, so relative bind mounts in
-its YAML do not reach the repo's folders - use absolute paths.
+its YAML do not reach the repo's folders. Use absolute paths.
 
 ## Environment variables
 
 | Var | Default | Purpose |
 |---|---|---|
-| `GAM_USER` / `GAM_PASSWORD` | `gam` / `gam` | seeds the FIRST admin account (permissions `*`) when the `users` table is empty; afterwards accounts live in the database and are managed under Settings → Users |
+| `GAM_USER` / `GAM_PASSWORD` | `gam` / `gam` | seeds the FIRST admin account (permissions `*`) when the `users` table is empty. Afterwards accounts live in the database and are managed under Settings → Users |
 | `GAM_LIBRARY_ROOT` | `/srv/gam/library` | library bind folder |
 | `GAM_OUTPUT_ROOT` | `/srv/gam/output` | export target |
 | `GAM_RUNNER_ROOT` | `app/runner` | minimal Godot runner project |
@@ -48,8 +48,8 @@ its YAML do not reach the repo's folders - use absolute paths.
 | `GAM_MDNS` | `on` | `off` disables the LAN mDNS announcement |
 | `GAM_NAME` | compose project | instance label: `GAM-<name>` service + `gam-<name>.local` host. It also pre-populates the banner label (below) |
 | `GAM_MDNS_PORT` | `8420` | port advertised (match the app's published mapping) |
-| `GAM_MDNS_ROLE` | `sidecar` | `self` = the app announces directly (host-network single-container); with the default the `mdns` sidecar service owns the announcement |
-| `GAM_ADVERTISE_ADDR` | auto | override for the advertised IPv4; by default the sidecar uses the host's default-route LAN address |
+| `GAM_MDNS_ROLE` | `sidecar` | `self` = the app announces directly (host-network single-container). With the default the `mdns` sidecar service owns the announcement |
+| `GAM_ADVERTISE_ADDR` | auto | override for the advertised IPv4. By default the sidecar uses the host's default-route LAN address |
 
 Sign-in defaults are a convenience for a LAN box. Sign in with the seed,
 then give the admin a real username and password: Settings → Users (the app
@@ -62,10 +62,10 @@ The `users` table is the source, and the db-dump export includes it.
 The strip at the very top carries a centred label: this instance's name
 (`GAM-<stack>` from `GAM_NAME`), which doubles as the game/project label
 when one stack serves one project. Settings → Instance lets an admin
-replace it with any display string (for example the game title); it is
+replace it with any display string (for example the game title). It is
 stored server-side, so every account and browser sees the same banner,
 including on the sign-in page. Clearing the field and saving goes back to
-the instance name. The name does not change the mDNS announcement - that
+the instance name. The name does not change the mDNS announcement, which
 still follows `GAM_NAME`.
 
 ![Topbar with the centred instance banner](img/m01-topbar.png)
@@ -90,8 +90,9 @@ same credentials and the same permission checks.
 
 - **Read is free.** Every signed-in account browses everything: tabs, assets,
   capabilities, jobs, integrity, this Manual (the account list itself is
-  admin-only). A read-only helper is an account with no permission boxes ticked.
-- **Mutations need keys.** Sixteen permission keys, edited per user on the
+  admin-only, and the completion report asks for `report.view`). A read-only
+  helper is an account with no permission boxes ticked.
+- **Mutations need keys.** Eighteen permission keys, edited per user on the
   Users card (the same registry the server enforces, `GET /api/perms`).
   Create/edit and delete are separate keys per area (`library`, `files`,
   `caps`, `vocab`), so "write but never delete" is one preset. The runners,
@@ -119,7 +120,7 @@ sandbox. Treat GAM like exposing a Python terminal on this host. Plan
 's `run.godot` / `run.python` keys decide who may execute scripts at
 all, so keep helpers and agents outside them. Never port-forward 8420. For
 remote access use a VPN and treat the tunnel as LAN traffic. The stack also
-ships an opt-in Tailscale sidecar that does this - see
+ships an opt-in Tailscale sidecar that does this. See
 [Remote access](#remote-access-the-tailscale-sidecar).
 
 Within that trust zone the stack makes itself findable: a companion
@@ -132,7 +133,7 @@ silenced with `GAM_MDNS=off` or by dropping that service. The announcer
 cannot be the app container itself: bridge-networked multicast never
 crosses to the LAN. Settings → Network shows what the instance declared.
 Note `.local` is segment-local: it will not resolve across VLANs or your
-VPN, and Windows needs Bonjour - for those, a LAN DNS record pointing at
+VPN. Windows needs Bonjour. For those cases, a LAN DNS record pointing at
 the host is deployment config, not a product feature.
 
 ![Settings Network card showing the LAN announcement](img/m33-settings-network.png)
@@ -257,10 +258,12 @@ deliberately to both.
 
 `python:3.12-slim` + FastAPI/psycopg2/Pillow/httpx + the `mcp` SDK (the
 built-in `/mcp` endpoint), Godot 4.7 stable
-headless in `/opt/godot/` (Xvfb + mesa so SubViewport renders work; the
+headless in `/opt/godot/` (Xvfb + mesa so SubViewport renders work, and the
 build verifies a canary render), ImageMagick + ffmpeg, the runner
-project, and the frontend shell. `app/`, `frontend/`, and `remote/` are
-COPYed in. There is no build step. The CI image does not carry
+project, the frontend shell, and the Piskel editor built from `piskel/` in
+a `node:22-slim` stage (its static output lands in `frontend/piskel/`,
+Node never ships). `app/`, `frontend/`, and `remote/` are COPYed in. The
+GAM frontend itself has no build step. The CI image does not carry
 `scripts/`.
 
 ## GitLab CI
@@ -270,7 +273,7 @@ Godot canary baked into the build), and pushes
 `:main` + `:<short-sha>` to the registry. The runner is the docker
 executor registered on the NAS. Gotchas verified: GitLab ≥15 rejects
 multi-line `script:` scalars, and YAML plain scalars containing `': '`
-silently become mappings - keep script entries single-line quoted
+silently become mappings. Keep script entries single-line quoted
 strings. The same job also pushes both tags to
 `ghcr.io/wbrhy2/game-asset-manager` when the masked `GHCR_TOKEN` variable
 is set (a GitHub token with the `write:packages` scope). The Dockerfile
@@ -302,10 +305,10 @@ manual `mirror-to-github` job in the `release` stage:
 2. Tag that exact commit and push the tag:
    `git tag v0.1.0 && git push origin v0.1.0`.
 3. Wait for the tag pipeline's build to pass, then click play on
-   `mirror-to-github` when you actually want that tag public.
+   `mirror-to-github` when you want that tag public.
 
 The job is optional (`allow_failure: true`). The tag pipeline turns green as
-soon as the build passes and the publish button simply waits. An
+soon as the build passes and the publish button waits. An
 intermediate tag stays green and unpublished as long as you do not click.
 Clicking is the only thing that writes to GitHub.
 
@@ -398,22 +401,22 @@ editing pictures by hand.
 The topbar Values screen manages the game-side value registry
 (`vocab_entries`): every namespace, its registered values, usage counts,
 and which types or templates declare it. `game_var` values carry a type
-select there - `int` / `string` / `bool`: chosen at mint,
-editable afterwards only while the variable is unused; an in-use var's
+select there: `int` / `string` / `bool`. The type is chosen at mint and
+editable afterwards only while the variable is unused. An in-use var's
 select is disabled with an explanation, because the server 409s
 `PUT /api/vocab/{id}/type` while stored amounts could contradict the new
-kind. The screen asks for the manageable view (`?manageable=1`): the
+kind. The screen asks for the manageable view (`?manageable=1`). The
 built-in option rows of the structural namespaces (`event_segment_kind`,
-`play_direction`, `text_format`) are hidden and their cards only appear
-once you mint custom values into them; the plain API listing stays
+`play_direction`, `text_format`) are hidden, and their cards only appear
+once you mint custom values into them. The plain API listing stays
 complete. Built-in values are never
 deletable, and a value still referenced by payloads cannot be deleted
-(409 with the occurrence count - rename it instead). Renaming cascades
+(409 with the occurrence count, so rename it instead). Renaming cascades
 server-side through every referencing payload and re-writes the touched
 `library/` mirrors like any other committed mutation
 ([Core concepts](concepts.md)). Each card header also shows an editable
-description - what the namespace is for and what points at it - and every
-value row an optional note, both free text ≤200 chars; notes
+description (what the namespace is for and what points at it), and every
+value row an optional note, both free text ≤200 chars. Notes
 double as dropdown tooltips in the forms. A non-empty description keeps a
 value-less namespace listed, which is how the inline "+ new namespace"
 form (name + first value + optional description) creates one.
@@ -425,15 +428,15 @@ form (name + first value + optional description) creates one.
   `manifest.json` mirror of its full DB state (assets, file metadata,
   capability payloads, custom type definitions).
 - Losing the DB: `POST /api/admin/rebuild` (Settings → Rebuild from
-  library, `confirm: "REBUILD"`) adopts the library as truth - upserts
+  library, `confirm: "REBUILD"`) adopts the library as truth. It upserts
   tabs/subtabs/assets/files/capabilities from the mirrors, infers folders
   that predate mirrors, quarantines offenders to `library/_invalid/`, and
   reports DB subtabs with no folder (purged only with `purge_orphans`).
-  It runs as a job; the structured report lands in the job result.
+  It runs as a job. The structured report lands in the job result.
 - Settings → Library integrity (`GET /api/admin/integrity`) audits both
   directions without writing: DB rows → disk (dead links, path drift,
   size/sha with `?deep=1`) and disk → DB (strays, plus
-  `manifest_missing`/`manifest_invalid`/`manifest_stale`); it also flags
+  `manifest_missing`/`manifest_invalid`/`manifest_stale`). It also flags
   payloads whose `file_ref` points at a deleted file (`dangling_ref`).
   The `-vN` siblings a replacement upload leaves behind are
   listed as `archives` history, never as drift. Fix mirror gaps with

@@ -35,6 +35,8 @@ PERMS: list[dict] = [
      "hint": ""},
     {"key": "review.approve", "label": "Approve / mark done", "group": "Review",
      "hint": "the done and approved checkboxes; records the approving username"},
+    {"key": "report.view", "label": "View the completion report", "group": "Review",
+     "hint": "approval counts over time, scoped to the tabs the account can view"},
     {"key": "run.godot", "label": "Run Godot scripts", "group": "Runners",
      "hint": "arbitrary code in the container"},
     {"key": "run.python", "label": "Run Python scripts", "group": "Runners",
@@ -93,6 +95,11 @@ MUTATION_RULES: list[tuple[set, re.Pattern, Optional[str] | tuple]] = [
      ("files.write", "review.approve")),
     ({"PATCH"}, re.compile(r"^/api/capability-values/[^/]+$"),
      ("caps.write", "review.approve")),
+    # editable sources (PLAN §53) live under /api/assets but are file
+    # artifacts: same keys as file writes/deletes. Must precede the generic
+    # assets rules below.
+    ({"PUT"}, re.compile(r"^/api/assets/[^/]+/source$"), "files.write"),
+    ({"DELETE"}, re.compile(r"^/api/assets/[^/]+/source$"), "files.delete"),
     # DELETEs, by area
     ({"DELETE"}, re.compile(r"^/api/(tabs|subtabs|assets)(/|$)"), "library.delete"),
     ({"DELETE"}, re.compile(r"^/api/files(/|$)"), "files.delete"),
@@ -141,6 +148,8 @@ def required_perm(method: str, path: str) -> Optional[str | tuple]:
     if method == "GET" and path.rstrip("/") in ("/api/users",
                                                 "/api/remote/status"):
         return "users.manage"
+    if method == "GET" and path.rstrip("/") == "/api/reports/completion":
+        return "report.view"
     if method in ("GET", "HEAD", "OPTIONS"):
         return None
     for methods, rx, key in MUTATION_RULES:

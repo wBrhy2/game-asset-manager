@@ -2,7 +2,7 @@
 
 Every JSON shape GAM produces or consumes, from the shipped code.
 
-## 1. `field_schema` - the JSON that generates forms
+## 1. `field_schema`: the JSON that generates forms
 
 A capability type's `field_schema` is an ordered list of field objects.
 The form renderer, the `capschema` validator, and the DB trigger all
@@ -31,12 +31,12 @@ Field attributes: `key` (payload key), `label`, `type`, `required`,
 | `int` | integer (honors `min`/`max`) |
 | `num` | number |
 | `bool` | boolean |
-| `scalar` | number, string, or boolean (shape only; for `game_var` amounts the typed-var hook decides which - see the Event payload below,) |
+| `scalar` | number, string, or boolean (shape only. For `game_var` amounts the typed-var hook decides which, see the Event payload below) |
 | `color` | array `[r,g,b,a]`, each 0..1 |
 | `size` | object `{"w": int, "h": int}` |
 | `range` | number or `[min, max]` |
-| `file_ref` | object `{"file_id": uuid}` (DB form; searchable library picker; export/manifest swap it, see) |
-| `obj_ref` | object `{"obj_id": uuid}` naming a tab, subtab or asset (export/manifest swap to the name path, see;) |
+| `file_ref` | object `{"file_id": uuid}` (DB form, searchable library picker, export/manifest swap it, see section 5) |
+| `obj_ref` | object `{"obj_id": uuid}` naming a tab, subtab or asset (export/manifest swap to the name path, see section 5) |
 | `vocab` | string, must exist in the named vocab namespace |
 | `tags` | array of strings (vocab-backed multi-select) |
 | `group` | array of objects, validated against nested `fields` recursively |
@@ -44,7 +44,7 @@ Field attributes: `key` (payload key), `label`, `type`, `required`,
 Unknown payload keys are rejected. Payload errors come back per-field
 with flow-shaped paths like `segments[1].children[0].children[0].amount`.
 The designer nests groups to depth 4, the same ceiling
-`validate_schema` enforces server-side (deeper groups reject); the seeded
+`validate_schema` enforces server-side (deeper groups reject). The seeded
 Event flow schema nests 4 (as rebuilt by 014/019/020).
 
 ### Starter defaults (quick-add)
@@ -80,27 +80,27 @@ Each segment may carry an optional `image` (a file_ref, added in
 migration 018): a library picker for art that illustrates that line or
 effect. It resolves to `{ref, role, file}` in the export tree (see).
 And an optional `target` (an obj_ref, migration 022): the tab, subtab or
-asset whose variables the row acts on - resolved to a name locator in
-the export (see,).
+asset whose variables the row acts on, resolved to a name locator in
+the export (see section 5).
 
 `kind` values come from the `event_segment_kind` vocab (text,
 requirement, choice, outcome, effect). Add a vocab value and the editor
 offers a button for it. Nesting is `children`, 4 levels deep. The slots
 carry one meaning each: outcomes roll (`weight`, default 100, shown as
-% chance), and **effect** rows are where variables change - `param`
+% chance), and **effect** rows are where variables change: `param`
 names the game variable, `amount` is its **value slot**. Requirements
 gate on the same slot (since migration 020 `amount` is a `scalar` field
-type): the variable's registered kind decides the JSON type - `int` var:
-effect = delta, gate = threshold comparison; `string` var: effect =
-assignment, gate = equality; `bool` var: effect = set-to, gate =
-equality. A kind-contradicting amount rejects 422 `var_type`; an empty
+type): the variable's registered kind decides the JSON type. `int` var:
+effect = delta, gate = threshold comparison. `string` var: effect =
+assignment, gate = equality. `bool` var: effect = set-to, gate =
+equality. A kind-contradicting amount rejects 422 `var_type`. An empty
 amount stays valid. Since migration 019 `param` is
 a vocab field on the `game_var` namespace: exports still carry a plain
 string, but it is a guaranteed-registered value (unregistered names
 reject 422, an empty param stays valid) and renaming it in the registry
-cascades into stored payloads. GAM stores and type-checks them; your
+cascades into stored payloads. GAM stores and type-checks them. Your
 game runtime interprets the variable names. Flow amounts ship verbatim
-in `text/*.json` - falsy values (`0`, `""`, `false`) survive; the
+in `text/*.json`: falsy values (`0`, `""`, `false`) survive. The
 falsy-drop compactor only ever touches the `animations.json` clip
 records.
 
@@ -154,7 +154,7 @@ The record of exactly what the last run wrote.
 `files[].kind` is `asset` (resized final), `reference`, `preview`, or
 `registry`. `target` is null when exported at native size. Approval does
 NOT gate `assets/`: every asset with a final exports (the `approved`
-field is informational) - approval only gates the `animations.json`
+field is informational). Approval only gates the `animations.json`
 registry. Only current working copies ever ship: the library's `-vN`
 replacement archives have no DB rows and stay out of every
 output tree. The `tabs`
@@ -192,19 +192,19 @@ Only approved `animation_clip` instances appear as `clips`. Keys with
 overrides appear renamed to consumer keys: `offset_x/y` →
 `sheet_offset_x/sheet_offset_y`, `pad_x/y` → `frame_padding_x/frame_padding_y`,
 `standby_frame` → `standby`
-(each only when non-zero, and only on the strip record - clips carry
+(each only when non-zero, and only on the strip record. Clips carry
 `start_col/start_row/frame_count/duration/direction/loop` and nothing else).
 `loop` is the
 exception that proves the rule: a strip's or clip's
 `"loop": false` is **kept** (looping is the consumer default, so
 `true` is what gets omitted), and strip `rows` appears only when
-explicitly set - otherwise consumers compute `ceil(frames /
+explicitly set. Otherwise consumers compute `ceil(frames /
 frames_per_row)` (with a single row when `frames_per_row` is absent).
 
 **Frame traversal**: build the scan list of grid cells below
-`frames` in order - row-major for `horizontal`/`none`, column-major (down
+`frames` in order, row-major for `horizontal`/`none`, column-major (down
 each column, then the next) for `vertical`. The full strip plays that list
-from its start; a clip starts at its `start_row`/`start_col` cell's
+from its start. A clip starts at its `start_row`/`start_col` cell's
 position in the list and takes `frame_count` entries cyclically. So a run
 off a row edge continues at the next row, off a column edge at the next
 column's top, and past the sheet's last cell wraps back to cell (0,0).
@@ -239,17 +239,17 @@ skipped (noise, not data). Image-kind assets join the text tree only when
 they carry real capability data.
 
 **file_ref values are resolved for the game**: every
-`{"file_id": uuid}` anywhere in a payload - including nested group items
-like Event segment `image` fields and script `base_file` - ships as
+`{"file_id": uuid}` anywhere in a payload (including nested group items
+like Event segment `image` fields and script `base_file`) ships as
 
 ```json
 {"ref": "<tab>/<subtab>/<asset>", "role": "final",
  "file": "assets/<tab>/<subtab>/<asset>.png"}
 ```
 
-`file` is the path inside the export tree: the final is always exported;
-a reference appears only with `include_refs`, a preview only with
-`include_previews`; art outside the export scope gets `file: null` with
+`file` is the path inside the export tree. The final is always exported.
+A reference appears only with `include_refs`, a preview only with
+`include_previews`. Art outside the export scope gets `file: null` with
 the names locator intact. A reference whose file row was deleted becomes
 `{"ref": null}` (check Settings → Library integrity for `dangling_ref`).
 The library `manifest.json` mirrors use the sibling rule: refs are stored
@@ -268,10 +268,10 @@ as a name locator whose depth says what it is:
 
 (a tab target gets `{"ref": "Characters", "kind": "tab", "tab": ...}`, a
 subtab target `{"ref": "Characters/NPCs", "kind": "subtab", ...}`.) A
-deleted target becomes `{"ref": null, "kind": null}` - integrity reports
+deleted target becomes `{"ref": null, "kind": null}`. Integrity reports
 `dangling_obj_ref`. Mirrors store the sibling form
-`{"obj_path": "Characters/NPCs/npc1"}` (uuid-free, depth = kind; rebuild
-maps it back to the adopted id), db-dump keeps the raw `{"obj_id"}`.
+`{"obj_path": "Characters/NPCs/npc1"}` (uuid-free, depth = kind, rebuild
+maps it back to the adopted id). db-dump keeps the raw `{"obj_id"}`.
 Because names are paths, a rename needs no cascade: the next export and
 every mirror re-sync already speak the new name.
 
@@ -279,20 +279,22 @@ every mirror re-sync already speak the new name.
 
 Optional full relational dump: `_dumped_at` plus all rows of `tabs`,
 `subtabs`, `assets`, `files`, `capability_types`, `capability_values`,
-`vocab_entries` (with per-value notes,), `vocab_entry_types`, `vocab_descriptions`, `subtab_templates`,
+`approval_events`, `vocab_entries` (with per-value notes,),
+`vocab_entry_types`, `vocab_descriptions`, `subtab_templates`,
 `app_settings`, `users`. Per-row
-`created_at`/`updated_at` are stripped. Includes the kind value
-`blank`; dumps written before the 012 rename carry `structured` and are
+`created_at`/`updated_at` are stripped (an approval event keeps its own
+`at` timestamp). It includes the kind value
+`blank`. Dumps written before the 012 rename carry `structured` and are
 not re-importable (nothing consumes dumps yet). The users rows make the
 dump the one place account data appears, which is why the `emit_db_dump`
 export option demands the `admin.backup` permission.
 
 ## 7. Portability XML (capability types & subtab templates)
 
-Two file formats feed one import endpoint; the root tag decides what a file
+Two file formats feed one import endpoint. The root tag decides what a file
 touches. `GET /api/capability-types.xml` exports global types only
 (built-ins included, subtab-owned types excluded, never instances), and
-`GET /api/capability-types/{id}/xml` exports ONE type - owned types work
+`GET /api/capability-types/{id}/xml` exports ONE type. Owned types work
 too, and importing such a file creates the global copy (promotion path):
 
 ```xml
@@ -325,16 +327,16 @@ Templates use a sibling root: `GET /api/templates/{id}/xml` wraps ONE
 </gam-subtab-templates>
 ```
 
-Attributes `min`, `max`, `default` are JSON-encoded so numbers, booleans,
-and objects round-trip exactly; `required` appears only when true; group
+Attributes `min`, `max`, `default` are JSON-encoded so numbers, booleans
+and objects round-trip exactly. `required` appears only when true. Group
 `fields` nest as child `<field>` elements.
 
 `POST /api/capability-types/import {"xml": "...", "on_conflict"?}` applies
-it: missing rows are created; existing names are **not** touched while a
-choice is pending - an overwrite attempt answers
+it: missing rows are created. Existing names are **not** touched while a
+choice is pending. An overwrite attempt answers
 409 `{import_mode, conflict_names}` and the UI pops a replace-or-rename
 dialog. `on_conflict: "replace"` fully redefines by name (built-ins
-included, since they are editable by design; `builtin_key`/`is_builtin` are
+included, since they are editable by design. `builtin_key`/`is_builtin` are
 never changed). `on_conflict: "rename"` imports the collisions as
 `"Name (2)"` copies (renamed types lose their `builtin_key`). Owned names
 are skipped with a reason either way, and nothing is ever deleted.
@@ -346,7 +348,7 @@ Pre-012 files with kind token `structured` import as `blank` (type
 
 ## 8. `library/<tab>/<sub>/manifest.json` (mirror, version 1)
 
-The recovery record - one per subtab, rewritten atomically after every
+The recovery record: one per subtab, rewritten atomically after every
 mutation (see [On-disk layout](storage.md)). Unlike the export manifest it
 is **uuid-free**: names are the identity, so a wipe + rebuild restores
 byte-identical mirrors (`synced_at` aside).
@@ -380,11 +382,11 @@ byte-identical mirrors (`synced_at` aside).
 ```
 
 Rules: `files[].path` is library-root-relative and always lives under the
-role folder for this asset; `capabilities[].type_name` resolves to a
+role folder for this asset. `capabilities[].type_name` resolves to a
 built-in (via `builtin_key`, reseeded by migrations) or to a `types[]`
-entry (custom type definitions embedded so rebuild can recreate them);
+entry (custom type definitions embedded so rebuild can recreate them).
 `owned: true` marks the subtab's own entry/fields type. Text bodies and
-blank-subtab entries exist ONLY here plus the DB - this file is their
+blank-subtab entries exist ONLY here plus the DB. This file is their
 archive.
 
 Floorplan assets carry a `floorplan` object per asset:
@@ -396,7 +398,8 @@ path, so the mirror stays uuid-free and rebuild can re-resolve it.
 
 ## 9. Reading exports from Godot
 
-The semantics are- above. This section is the copy-into-your-project
+The semantics are described in the sections above. This section is the
+copy-into-your-project
 half: where the files go, then two scripts that read them exactly per
 contract. `animations.json` and `text/` are the game-facing data.
 `manifest.json` records what the run wrote, and doubles as a content
@@ -422,19 +425,19 @@ Copy the game-data part of the export into one fixed folder, e.g.
 ### 9.2 `animations.json` -> `SpriteFrames` (copy-paste)
 
 Save as `gam_animations.gd`. It implements exactly: the grid
-fallbacks (`frames_per_row` absent = one row; `rows` absent =
+fallbacks (`frames_per_row` absent = one row, `rows` absent =
 `ceil(frames / frames_per_row)`), the scan with edge wrap and
 cyclic clip slicing, `sheet_offset_*` as the grid origin and
 `frame_padding_*` as the gutter between cells (each frame stays
 `frame_w x frame_h`), the loop default, and `duration` as **seconds per
 frame** (animation speed is pinned to 1.0 so frame durations are
-literal seconds; absent duration plays at the viewer default 0.25 s).
+literal seconds. Absent duration plays at the viewer default 0.25 s).
 
 ```gdscript
 class_name GamAnimations
 extends RefCounted
 
-const ROOT := "res://gam"          # the folder from
+const ROOT := "res://gam"          # the folder from 9.1
 const DEFAULT_FRAME_TIME := 0.25   # the ▶ viewer's default per-frame time
 
 static func registry() -> Dictionary:
@@ -473,7 +476,7 @@ static func standby_texture(key: String) -> Texture2D:
 	var cell := clampi(int(s.get("standby", 0)), 0, maxi(0, g["total"] - 1))
 	return _frame(s, g, cell)
 
-# --- internals: the/ math, same as frontend/js/anim.js ---
+# --- internals: the grid math, same as frontend/js/anim.js ---
 
 static func _texture(s: Dictionary) -> Texture2D:
 	return load(ROOT + "/" + String(s["src"]))
@@ -565,7 +568,7 @@ matching below is an example, not a mandate.
 class_name GamText
 extends RefCounted
 
-const ROOT := "res://gam"          # same folder constant as
+const ROOT := "res://gam"          # same folder constant as 9.1
 
 static func load_record(path: String) -> Dictionary:
 	var text := FileAccess.get_file_as_string(path)

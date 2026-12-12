@@ -4,11 +4,11 @@ GAM (Game Asset Manager) is a self-hosted asset manager for game projects.
 You organize content as **tabs → subtabs → assets**, attach files and
 typed capabilities, and export a ready-to-use asset tree plus JSON
 registries. It runs as one `docker compose` stack: a FastAPI app,
-Postgres 16, and a companion mDNS announcer. Built-in multi-user accounts
-with per-account permissions, port 8420 by default. A Tailscale
-sidecar can bring collaborators in through your own tailnet; it stays
-inert until an admin consents (hardened passwords plus the Settings
-switch, no host file), and Settings -> Network walks you through it
+Postgres 16 and a companion mDNS announcer. Multi-user accounts are
+built in, with per-account permissions and port 8420 by default. A
+Tailscale sidecar can bring collaborators in through your own tailnet.
+It stays inert until an admin consents (hardened passwords plus the
+Settings switch, no host file). Settings → Network walks you through it
 ([Running & ops](ops.md)).
 
 The workflows are ported from an earlier project's asset tool. Nothing
@@ -21,17 +21,17 @@ game-specific ships in the product.
   tables and never needs a code change. The core DB schema is fixed.
 - **Typed names are the export filenames.** An asset's name, unique
   case-insensitively within its subtab, becomes
-  `output/assets/<tab>/<subtab>/<name>.png`. Ids are internal uuids: they
-  never appear in library paths, folder mirrors, or game-facing JSON
-  (the export `manifest.json` records them as internal reference only).
+  `output/assets/<tab>/<subtab>/<name>.png`. Ids are internal uuids. They
+  never appear in library paths, folder mirrors or game-facing JSON. The
+  export `manifest.json` records them as internal reference only.
 - **The database is an index, the filesystem is the archive.** Every
   upload lives under `library/` at a human-readable path, and every subtab
   keeps a `manifest.json` mirror of its full DB state. If the database is
   destroyed, `POST /api/admin/rebuild` reconstructs it from disk alone.
 - **Everything addable is a capability.** Text bodies, animation clips,
   sprite strips, palettes, Godot/python generation scripts, tags, event
-  records, and user-defined types all use one "+" engine with one form
-  generator and one payload validator.
+  records and user-defined types all use one "+" engine. One form
+  generator and one payload validator serve them all.
 - **Destructive operations are staged.** Export writes to staging, diffs
   against the current output, then swaps atomically with an archive.
   Deleting a subtab that holds assets asks you to type its name. A tab
@@ -65,10 +65,11 @@ takes files and capabilities.
 
 | Screen | What happens there |
 |---|---|
-| **Tabs** (topbar tab buttons) | the asset editor: tab nav, subtab bar, collapsible asset rows, quick-add capability bar; every tab/subtab chip carries a ⋮ menu button (right-click works too) |
+| **Tabs** (topbar tab buttons) | the asset editor: tab nav, subtab bar, collapsible asset rows, quick-add capability bar. Every tab/subtab chip carries a ⋮ menu button (right-click works too) |
 | **Capabilities** | capability type manager (create, edit fields, XML export/import), subtab templates |
-| **Values** | the game-variable + dropdown registries: namespaces, usage counts, add (with a type: numeric / string / boolean) / retype / rename (cascades into events) / delete; the curated view hides the fixed options of app-internal namespaces |
+| **Values** | the game-variable and dropdown registries: namespaces, usage counts, add (with a type: numeric / string / boolean), retype, rename (cascades into events) and delete. The curated view hides the fixed options of app-internal namespaces |
 | **Links** | the cross-object relationship map: every `obj_ref` link drawn as a filterable diagram |
+| **Completion** | approval counts and percentages by tab/subtab/type, a date range for progress over time, and optional person grouping (needs `report.view`) |
 | **Export** | scope + options, preflight report, diff, run history |
 | **Settings** | instance banner name, users & permissions (create accounts, tick permission boxes), greying-rule builder, bulk un-verify job, library integrity audit, rebuild from library, tab/subtab deletion, appearance (dark/light/custom theme colors), network card |
 | **Jobs** | queue monitor, log viewer, cancel, batch script render |
@@ -82,30 +83,31 @@ takes files and capabilities.
 
 ![Library in the light theme](img/r13-light-theme.png)
 
-![Utilities menu holding the six permanent screens](img/m48-utilities-menu.png)
+![Utilities menu holding the permanent screens](img/m48-utilities-menu.png)
 
 ## Where things stand
 
 Milestones M0-M6 are done: container stack, CRUD + validation, uploads,
-capability engine, jobs + runners, export + settings, and M6: per-subtab
-`manifest.json` mirrors + `/api/admin/rebuild` (DB rebuilt from disk), the
-built-in MCP server (`/mcp`) with stdio bridge, the agent skill, and the
-docs. Post-M5 increments: lazy fields/quick-adds/templates,
-kind visibility/events/group fields, lazy type creation +
-python runner + XML portability, the `structured` → `blank` kind
-rename, the Event v2 flow rebuild (migration 013), the effect-kind rename
-+ per-kind field trim (migration 015,), the animation viewer
-+ strip grid fields (migration 016,), library-wide script
-targeting + the GAM_CTX contract (migrations 017/018,),
-per-instance mDNS advertisement, the game-variable
-registry + Values screen (migration 019,, with the screen's
-manageable view over the structural vocab trio), grid-traversal
-animation playback, and typed game variables - `int` /
-`string` / `bool` registry kinds with type-aware amount widgets
-(migration 020,). The current UI round gives tab buttons a
-done/total label and puts every context menu behind a
-visible ⋮ button, with the Settings delete card actionable per subtab, then Values-screen table descriptions + per-value notes and
-a designer namespace combo (migration 021,).
+capability engine, jobs + runners, export + settings, and M6. M6 adds
+per-subtab `manifest.json` mirrors, `/api/admin/rebuild` (DB rebuilt from
+disk), the built-in MCP server (`/mcp`) with its stdio bridge, the agent
+skill and these docs. Later increments add lazy fields, quick-adds and
+templates, kind visibility with events and group fields, lazy type
+creation with the python runner and XML portability, and the
+`structured` → `blank` kind rename. They also add the Event v2 flow
+rebuild (migration 013), the effect-kind rename and per-kind field trim
+(migration 015), the animation viewer and strip grid fields (migration
+016), and library-wide script targeting with the GAM_CTX contract
+(migrations 017/018). Further rounds add per-instance mDNS
+advertisement, the game-variable registry and Values screen (migration
+019, with the screen's manageable view over the structural vocab trio),
+grid-traversal animation playback, and typed game variables (`int` /
+`string` / `bool` registry kinds with type-aware amount widgets,
+migration 020). The current UI round gives tab buttons a done/total label
+and puts every context menu behind a visible ⋮ button. The Settings
+delete card is actionable per subtab. The Values screen gained table
+descriptions, per-value notes and a designer namespace combo (migration
+021).
 
 ## Quick start
 
@@ -135,10 +137,16 @@ The loop the whole product exists for:
    ![Create subtab dialog with kind choices](img/m03-create-subtab-dialog.png)
 3. **Add assets.** Image subtabs: upload a **final** and any number of
    **references** (a reference never becomes a path. The typed name is
-   the path).
+   the path). The ⇪ arrow on the final row uploads or replaces it, and the
+   + box in the reference section adds reference images.
    Replacing a final never destroys anything: the old working
    copy + original stay on disk as `-v1`, `-v2`, ... and the row's version
    strip under the image lets you cycle through them and restore any one.
+   The pencil on a final opens the **Piskel editor**: the editable source
+   saves per asset (reopening keeps layers and frames) and the save menu's
+   Save spritesheet as .png publishes through that same replacement path.
+   The ⟳ button in the subtab row re-reads tabs, subtabs and assets from
+   the server.
    Text subtabs: the row opens a markdown editor. Blank subtabs: entries
    are capability instances, the events-editor style form from your
    field schema.
@@ -194,14 +202,14 @@ The loop the whole product exists for:
 
 ## Where to read on
 
-- [Core concepts](concepts.md) - kinds, capabilities, identity rules, review state
-- [On-disk layout](storage.md) - `library/` and `output/` structure
-- [Database schema](db-schema.md) - every table, FK, and constraint
-- [JSON structures](json-outputs.md) - export files, field schemas, capability XML, copy-paste Godot loader
-- [API protocol](api.md) - endpoints, auth, error conventions
-- [Script runners](scripts.md) - the Godot / python contract
-- [MCP protocol](mcp.md) - built-in agent access at `/mcp`
-- [Running & ops](ops.md) - compose, env vars, CI, tests
+- [Core concepts](concepts.md): kinds, capabilities, identity rules, review state
+- [On-disk layout](storage.md): `library/` and `output/` structure
+- [Database schema](db-schema.md): every table, FK and constraint
+- [JSON structures](json-outputs.md): export files, field schemas, capability XML, copy-paste Godot loader
+- [API protocol](api.md): endpoints, auth, error conventions
+- [Script runners](scripts.md): the Godot / python contract
+- [MCP protocol](mcp.md): built-in agent access at `/mcp`
+- [Running & ops](ops.md): compose, env vars, CI, tests
 
 ## Support
 

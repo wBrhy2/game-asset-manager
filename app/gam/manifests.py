@@ -127,7 +127,7 @@ def build_subtab(conn, subtab_id: str) -> dict | None:
             return None
         cur.execute(
             """SELECT a.id, a.name, a.description, a.done, a.target_w,
-                      a.target_h, a.sort_order
+                      a.target_h, a.sort_order, a.source_path
                FROM assets a WHERE a.subtab_id = %s
                ORDER BY a.sort_order, a.name""", (subtab_id,))
         assets = [dict(r) for r in cur.fetchall()]
@@ -213,6 +213,8 @@ def build_subtab(conn, subtab_id: str) -> dict | None:
              "target_h": a["target_h"], "sort_order": a["sort_order"],
              "files": files_by.get(a["id"], []),
              "capabilities": caps_by.get(a["id"], []),
+             # only when set: pre-§53 manifests keep matching byte-for-byte
+             **({"source_path": a["source_path"]} if a["source_path"] else {}),
              **({"floorplan": fp_by[str(a["id"])]}
                 if str(a["id"]) in fp_by else {})}
             for a in assets

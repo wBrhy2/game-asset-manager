@@ -6,7 +6,7 @@ import psycopg2
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
-from .. import auth, db, fsstore, manifests, scopes, uploads
+from .. import approvals, auth, db, fsstore, manifests, scopes, uploads
 from ..deps import Conflict, Invalid
 
 router = APIRouter()
@@ -228,6 +228,8 @@ def adopt_as_final(file_id: str):
                 except Exception:
                     uploads.undo_replacement(moved, [orig_rel, work_rel])
                     raise
+                # §54: new bytes invalidate the previous final's approval
+                approvals.revoke_file_if_approved(cur, fid)
                 cur.execute(
                     """UPDATE files SET path=%s, original_path=%s, ext='png', width=%s,
                               height=%s, bytes=%s, sha256=%s, approved=false,

@@ -24,6 +24,7 @@ from .routers import (admin as admin_router, assets as assets_router,
                       jobs as jobs_router, links as links_router,
                       objects as objects_router,
                       remote as remote_router,
+                      reports as reports_router,
                       settings as settings_router,
                       subtabs as subtabs_router, tabs as tabs_router,
                       templates as templates_router, users as users_router)
@@ -92,6 +93,7 @@ app.include_router(settings_router.router)
 app.include_router(templates_router.router)
 app.include_router(admin_router.router)
 app.include_router(remote_router.router)
+app.include_router(reports_router.router)
 
 
 @app.get("/api/health")

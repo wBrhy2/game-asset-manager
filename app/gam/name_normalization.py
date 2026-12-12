@@ -71,7 +71,7 @@ def remap_path(path, old_tab, new_tab, old_sub, new_sub, old_asset, new_asset) -
         parts[1] = new_sub
     if len(parts) >= 4 and old_asset != new_asset:
         bucket, tail = parts[2], parts[3:]
-        if bucket in ("finals", "originals", "previews"):
+        if bucket in ("finals", "originals", "previews", "sources"):
             parts[3] = _stem_swap(tail[0], old_asset, new_asset)
         elif bucket == "refs" and tail and tail[0] == old_asset:
             parts[3] = new_asset
@@ -112,7 +112,7 @@ def _asset_moves(old_tab, old_sub, old_name, new_name) -> list[tuple]:
     moves: list[tuple] = []
     if not base.is_dir():
         return moves
-    for bucket in ("finals", "originals", "previews"):
+    for bucket in ("finals", "originals", "previews", "sources"):
         d = base / bucket
         if not d.is_dir():
             continue
@@ -155,6 +155,8 @@ def apply() -> dict:
         files = []
         cur.execute("SELECT id::text, asset_id::text, path, original_path FROM files")
         files = cur.fetchall()
+        cur.execute("SELECT id::text, source_path FROM assets WHERE source_path IS NOT NULL")
+        sources = cur.fetchall()
 
     tab_map = compute_mapping(list(tabs.values()))
     template_map = compute_mapping(list(templates.values()))
@@ -225,6 +227,13 @@ def apply() -> dict:
                 cur.execute("UPDATE files SET path = %s, original_path = %s "
                             "WHERE id = %s", (new_path, new_orig, fid))
                 report["files"] += 1
+        for aid, spath in sources:
+            if aid not in assets:
+                continue
+            new_sp = remap_path(spath, *names_for(aid))
+            if new_sp != spath:
+                cur.execute("UPDATE assets SET source_path = %s WHERE id = %s",
+                            (new_sp, aid))
 
     report.update(tabs=len(tab_ch), subtabs=len(sub_ch),
                   assets=len(asset_ch), templates=len(tpl_ch))

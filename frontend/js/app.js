@@ -87,6 +87,7 @@ function flash(el, msg, isError = false) {
 }
 
 const rawUrl = f => `/api/files/${f.id}/raw?t=${encodeURIComponent(f.updated_at || f.sha256 || "")}`;
+const openPiskel = a => window.open(`/piskel-edit.html?asset=${encodeURIComponent(a.id)}`, "_blank");
 
 /* ------------------------------------------------- permissions (PLAN §33) */
 /* The server decides (gam/perms.py policy table). The UI only avoids
@@ -393,6 +394,17 @@ function subtabDialog(tab, presetKind) {
 $("#new-subtab-btn").onclick = () => {
   const tab = S.tabs.find(t => t.id === S.tabId);
   if (tab) subtabDialog(tab, null);
+};
+$("#refresh-btn").onclick = async () => {
+  // re-read tabs/subtabs/counts and the current subtab's assets (e.g. after
+  // another browser tab, an agent, or a Piskel save changed them)
+  const btn = $("#refresh-btn");
+  btn.disabled = true;
+  btn.classList.add("spin");
+  try { await loadTabs(); } finally {
+    btn.disabled = false;
+    btn.classList.remove("spin");
+  }
 };
 for (const [sel, kind] of [["#new-sub-image", "image"], ["#new-sub-text", "text"],
                            ["#new-sub-blank", "blank"],
@@ -835,9 +847,11 @@ function buildFilesZone(zone, a, msg = null) {
           `<button class="ghost tx" data-perm="files.write" data-op="${op}" title="${op}">${TX_GLYPH[op]}</button>`).join("")}
         ${fin.original_path ? `<button class="ghost tx" data-perm="files.write" data-op="reset" title="reset from archived original">↺</button>` : ""}
         <button class="danger del" data-perm="files.delete" title="delete file (trashed)">✕</button>
-        <button class="ghost rep" data-perm="files.write" title="replace (re-upload final)">⇪</button>
+        <button class="ghost psk" data-perm="files.write" title="edit in Piskel">✎</button>
+        <button class="ghost rep" data-perm="files.write" title="upload asset (replaces the final, previous version archived)">⇪</button>
       </div></div>`);
     wireUpload($(".rep", row), a, "final", () => refresh(a));
+    $(".psk", row).onclick = () => openPiskel(a);
     const appr = $(".f-appr", row);
     if (!can("review.approve")) appr.disabled = true;
     appr.onchange = async e => {
@@ -863,7 +877,13 @@ function buildFilesZone(zone, a, msg = null) {
     loadVersionStrip(vsec, fin, $(".fthumb", row), a, msg);
   } else {
     const up = el(`<div class="frow"><span class="noart">no final yet</span></div>`);
-    wireUpload(up, a, "final", () => refresh(a), "upload final");
+    wireUpload(up, a, "final", () => refresh(a), "⇪ upload asset");
+    if (a.source_path) {
+      const psk = el(`<button class="ghost psk" data-perm="files.write"
+        title="edit the saved Piskel source">✎ edit source</button>`);
+      psk.onclick = () => openPiskel(a);
+      up.appendChild(psk);
+    }
     inner.appendChild(up);
   }
   zone.appendChild(sec);
@@ -893,7 +913,7 @@ function buildFilesZone(zone, a, msg = null) {
       async () => { await jget(`/api/files/${rf.id}`, "DELETE"); refresh(a); });
     grid.appendChild(cell);
   }
-  const add = el(`<div class="ref-cell add" data-perm="files.write"><span>+</span></div>`);
+  const add = el(`<div class="ref-cell add" data-perm="files.write" title="upload reference image"><span>+</span></div>`);
   wireUpload(add, a, "reference", () => refresh(a));
   grid.appendChild(add);
   zone.appendChild(rsec);
@@ -945,13 +965,12 @@ async function loadVersionStrip(host, fin, img, a, msg) {
   } catch { /* strip is best-effort: uploads keep working without it */ }
 }
 
-function wireUpload(holder, a, role, onDone, label = "+ ref") {
+function wireUpload(holder, a, role, onDone, label = null) {
   if (!can("files.write")) return;   // §33: readers get no upload affordance
   const inp = document.createElement("input");
   inp.type = "file"; inp.accept = "image/*"; inp.className = "hidden";
-  const btn = document.createElement("button");
-  btn.className = "ghost up-btn"; btn.textContent = label;
-  btn.onclick = () => inp.click();
+  // the picker click must not bubble back into the trigger's handler
+  inp.onclick = e => e.stopPropagation();
   inp.onchange = async () => {
     if (!inp.files.length) return;
     const fd = new FormData();
@@ -962,7 +981,19 @@ function wireUpload(holder, a, role, onDone, label = "+ ref") {
     catch (err) { alert(err.message); }
     inp.value = "";
   };
-  holder.append(btn, inp);
+  if (label) {
+    // the holder is a container: render ONE labelled trigger, never a second
+    // ambiguous affordance next to an existing button
+    const btn = document.createElement("button");
+    btn.className = "ghost up-btn"; btn.textContent = label;
+    btn.onclick = () => inp.click();
+    holder.append(btn);
+  } else {
+    // the holder IS the trigger (the arrow, the reference + box): clicking it
+    // opens the picker, nothing extra is appended
+    holder.onclick = () => inp.click();
+  }
+  holder.append(inp);
 }
 
 async function refresh(a) {

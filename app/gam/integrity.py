@@ -265,9 +265,36 @@ def run_check(deep: bool = False) -> dict:
                     "FROM subtabs s JOIN tabs t ON t.id = s.tab_id")
         sub_rows = [dict(r) for r in cur.fetchall()]
         sub_pairs = {(r["tab"], r["subtab"]) for r in sub_rows}
+        cur.execute(
+            """SELECT a.source_path, a.name AS asset, s.name AS subtab,
+                      t.name AS tab
+               FROM assets a JOIN subtabs s ON s.id = a.subtab_id
+               JOIN tabs t ON t.id = s.tab_id
+               WHERE a.source_path IS NOT NULL""")
+        source_rows = cur.fetchall()
 
     for row in rows:
         _check_row(row, referenced, issues, deep)
+    # editable sources (PLAN §53): the assets column is the DB reference
+    for r in source_rows:
+        rel = r["source_path"]
+        referenced.add(rel)
+        try:
+            p = fsstore.resolve(rel)
+        except ValueError:
+            issues.append({"code": "path_unsafe", "at": rel,
+                           "detail": "source_path escapes the library root"})
+            continue
+        if not p.is_file():
+            issues.append({"code": "dead_link", "at": rel,
+                           "detail": f"source of {r['tab']}/{r['subtab']}/{r['asset']} "
+                                     "points at a missing path"})
+            continue
+        expected = f"{r['tab']}/{r['subtab']}/sources/{r['asset']}.piskel"
+        if rel != expected:
+            issues.append({"code": "path_drift", "at": rel,
+                           "detail": f"exists, but the source of {r['asset']} "
+                                     f"belongs at {expected}"})
     # file_ref payloads survive file deletion (no cascade), so a stale
     # {"file_id"} can outlive its row: report it as drift (PLAN §22). The
     # same holds for obj_ref targets (PLAN §30): deleting a tab/subtab/asset
