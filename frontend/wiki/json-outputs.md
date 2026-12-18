@@ -723,7 +723,7 @@ One file per usable key type, written by `emit_codes`:
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "key_type": "gift_cards",
   "scheme": "symmetric",
   "epoch": "2026-01-01",
@@ -734,7 +734,7 @@ One file per usable key type, written by `emit_codes`:
   "symmetric": {
     "chars": 8, "alphabet": "0123456789ABCDEFGHJKMNPQRSTVWXYZ",
     "gift_bits": 5, "day_bits": 10, "serial_bits": 13, "mac_bits": 12,
-    "secrets": ["<active hex secret>"]
+    "secrets": [{"secret": "<active hex secret>", "epoch": "2026-12-17"}]
   }
 }
 ```
@@ -744,7 +744,9 @@ One file per usable key type, written by `emit_codes`:
 - The scheme block carries verification material only. `symmetric` adds
   the layout and every active secret. `toy_ecc` adds the curve constants
   and the public points. `rsa_file` adds the RSA public keys.
-- `epoch` is the symmetric expiry base. A key type with no gifts or no
+- `epoch` at the top is the key type's fallback. Each symmetric secret
+  entry carries its own `epoch` (null reads the fallback), and the 10
+  expiry bits cover 1024 days from it. A key type with no gifts or no
   active secret writes no file.
 - The first two schemes are friction against cheating, not security. The
   symmetric secrets ship because the verifier needs them, and the toy

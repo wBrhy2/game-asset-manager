@@ -138,7 +138,7 @@ window.GAMCodes = (() => {
     host.appendChild(el(`<div class="card codes-head">
       <div class="row"><h3 class="kt-title">${esc(kt.name)}</h3>
         <span class="chip">${esc(kt.scheme)}</span>
-        <span class="dim">epoch ${esc(kt.epoch)} · default expiry ${kt.default_valid_days}d</span>
+        <span class="dim">default expiry ${kt.default_valid_days}d</span>
         <span class="spacer"></span>
         <span class="codes-status dim"></span>
         <button class="ghost danger" id="kt-del" data-perm="codes.delete">delete</button></div>
@@ -177,7 +177,6 @@ window.GAMCodes = (() => {
             `<option value="${id}">${esc(schemeText(id))}</option>`).join("")}
         </select></label>
         <label>default expiry (days) <input id="kt-days" type="number" min="1" max="36500" value="2"></label>
-        <label>epoch (day zero for expiry bits) <input id="kt-epoch" placeholder="2026-01-01"></label>
       </div>
       <p class="dim" id="kt-help"></p>
       <p class="error" id="kt-err"></p>
@@ -191,8 +190,6 @@ window.GAMCodes = (() => {
         try {
           const body = { name: $("#kt-name", m).value.trim(), scheme: scheme.value,
                          default_valid_days: Number($("#kt-days", m).value) || 2 };
-          const epoch = $("#kt-epoch", m).value.trim();
-          if (epoch) body.epoch = epoch;
           const r = await jget("/api/codes/key-types", "POST", body);
           selectedId = r.id;
           closeModal();
@@ -271,6 +268,7 @@ window.GAMCodes = (() => {
         <textarea class="s-blocks" rows="3" placeholder="paste secret blocks: hex lines (optionally 'note: hex'), PEM private keys, or a JSON backup"></textarea>
         <div class="row codes-add-row">
           <input class="s-note" placeholder="note for the new block (old key, holiday, leaked...)" maxlength="120">
+          <input class="s-epoch" type="date" title="day zero for this key's codes (defaults to today)">
           <button class="ghost plus" id="s-add">+ add blocks</button>
           <button class="ghost" id="s-gen" data-perm="codes.generate">generate</button>
           <button class="ghost" id="s-backup" data-perm="codes.secrets">export secrets</button>
@@ -278,6 +276,7 @@ window.GAMCodes = (() => {
         </div>
       </div></div>`);
     const rows = $(".codes-rows", card);
+    $(".s-epoch", card).value = new Date().toISOString().slice(0, 10);
     for (const s of d.secrets) {
       const row = el(`<div class="codes-row">
         <span class="chip mono">${esc(s.fingerprint)}</span>
@@ -288,6 +287,7 @@ window.GAMCodes = (() => {
           : `<button class="ghost s-default-btn" data-perm="codes.write">make default</button>`}
         ${s.active ? "" : `<span class="chip dim">inactive</span>`}
         ${s.public_key ? `<code class="dim s-pub" title="${escAttr(s.public_key)}">${esc(s.public_key.split("\n")[0].slice(0, 34))}${s.public_key.length > 34 ? "…" : ""}</code>` : ""}
+        ${kt.scheme === "symmetric" ? `<span class="dim s-horizon" title="expiry bits count from this date">epoch ${esc(s.epoch || kt.epoch)}${s.epoch ? "" : " (key)"} · horizon ${esc(s.horizon || "")}</span>` : ""}
         <span class="dim">${s.issues} code(s)</span>
         <span class="spacer"></span>
         <button class="ghost s-toggle" data-perm="codes.write">${s.active ? "deactivate" : "activate"}</button>
@@ -345,7 +345,8 @@ window.GAMCodes = (() => {
       const errEl = $(".s-err", card);
       try {
         const r = await jget(`/api/codes/key-types/${kt.id}/secrets`, "POST",
-          { blocks: $(".s-blocks", card).value, note: $(".s-note", card).value.trim() });
+          { blocks: $(".s-blocks", card).value, note: $(".s-note", card).value.trim(),
+            epoch: $(".s-epoch", card).value || undefined });
         setFlash(`${r.created.length} secret(s) added${r.skipped.length ? `, ${r.skipped.length} already present` : ""}`);
         await refreshTypes();
       } catch (err) { errEl.textContent = errText(err); }
@@ -396,6 +397,7 @@ window.GAMCodes = (() => {
         <label>note <input class="gen-note" maxlength="500"></label>
         <button id="gen-btn" data-perm="codes.generate">generate</button>
       </div>
+      <p class="dim gen-preview"></p>
       <p class="dim">Codes are generated here and never in the game. The export ships only what the game needs to verify them.</p>
       <p class="error gen-err"></p>
       <div class="gen-out hidden">
@@ -412,7 +414,34 @@ window.GAMCodes = (() => {
     };
     showGen();
     const exp = $(".gen-exp", card), date = $(".gen-date", card);
-    exp.onchange = () => { date.hidden = exp.value !== "custom"; };
+    const preview = () => {
+      const line = $(".gen-preview", card);
+      const now = new Date();
+      const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+      let target;
+      if (exp.value === "custom") {
+        if (!date.value) { line.textContent = "pick an expiry date"; line.classList.remove("error"); return; }
+        target = Date.parse(date.value + "T00:00:00Z");
+      } else {
+        target = today + (Number(exp.value) || kt.default_valid_days) * 86400000;
+      }
+      const iso = new Date(target).toISOString().slice(0, 10);
+      const n = Math.round((target - today) / 86400000);
+      const when = n === 0 ? "today" : (n > 0 ? `in ${n} day${n === 1 ? "" : "s"}` : `${-n} day${-n === 1 ? "" : "s"} ago`);
+      const sec = d.secrets.find(s => s.id === $(".gen-secret", card).value);
+      let text = `expires ${iso} (${when})`;
+      let bad = false;
+      if (kt.scheme === "symmetric" && sec?.horizon && iso > sec.horizon) {
+        text += `. Past this key's horizon (${sec.horizon})`;
+        bad = true;
+      }
+      line.textContent = text;
+      line.classList.toggle("error", bad);
+    };
+    exp.onchange = () => { date.hidden = exp.value !== "custom"; preview(); };
+    date.onchange = preview;
+    $(".gen-secret", card).onchange = preview;
+    preview();
     $("#gen-btn", card).onclick = async () => {
       const errEl = $(".gen-err", card);
       errEl.textContent = "";

@@ -245,9 +245,9 @@ no manifest mirroring is involved.
 ### code_key_types
 
 `id uuid PK`, `name`, `scheme` (`symmetric` | `toy_ecc` | `rsa_file`),
-`epoch date` (the symmetric expiry base), `default_valid_days`,
-`next_gift_index` (allocated once, never reused), `note`, timestamps.
-`UNIQUE (lower(name))`.
+`epoch date` (the legacy expiry base, read when a secret has none),
+`default_valid_days`, `next_gift_index` (allocated once, never reused),
+`note`, timestamps. `UNIQUE (lower(name))`.
 
 ### code_gifts
 
@@ -259,7 +259,8 @@ index only.
 
 `id PK`, `key_type_id` CASCADE, `note` (why the block exists), `material`
 (hex secret, ECC scalar or PEM private key), `public_key` (derived, empty
-for symmetric), `active`, `is_default`, `created_at`,
+for symmetric), `active`, `is_default`, `epoch date` (the day zero for
+short-code expiry, null reads the key type's), `created_at`,
 `UNIQUE (key_type_id, material)`. Several active blocks per type are the
 rotation story. A partial unique index keeps one default per type.
 
@@ -375,6 +376,8 @@ Migrations are append-only.
 | 032 | playable map data: `floorplan_object_types` movement flags (category CHECK), `floorplans.spawn_x` / `spawn_y` (pair + bounds CHECK), and the `Wall` / `Doorway` seed updates |
 | 033 | spawn points: `floorplan_spawns` (tag, cell, trigger, envelope, Event mechanism) and `floorplan_spawn_entries` (weighted tab/subtab/asset pool), the old `spawn_x` / `spawn_y` folded in as the `player` spawn, `spawn_trigger` seeds, and the `object_links` UNION for pool entries and mechanisms |
 | 034 | redeemable codes: `code_key_types` (scheme, epoch, gift counter), `code_gifts`, `code_secrets`, `code_batches` and `code_issues` (the ledger) |
+| 035 | code secrets: `label` becomes `note`, `is_default` with a partial unique index (issue signs with the default unless `secret_id` picks another active block) |
+| 036 | per-secret expiry epoch: `code_secrets.epoch` (null reads the key type epoch, so old rows decode as before) |
 | 035 | secret notes: `code_secrets.label` renamed to `note`, plus `is_default` (partial unique index: one default block per key type, backfilled) |
 
 ## Uniqueness & FK summary

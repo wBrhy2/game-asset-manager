@@ -25,7 +25,7 @@ import hmac
 import json
 import re
 import secrets
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 # --------------------------------------------------------------- constants
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"   # Crockford base32
@@ -68,6 +68,11 @@ def day_of(d: date, epoch: date) -> int:
 
 def date_of(day: int, epoch: date) -> date:
     return date.fromordinal(epoch.toordinal() + day)
+
+
+def horizon(epoch: date) -> date:
+    """Last expiry day a short code can carry: epoch + 1023 days."""
+    return epoch + timedelta(days=SYM_DAY_MAX)
 
 
 def normalize(text: str) -> str:
@@ -125,7 +130,7 @@ def _sym_payload(gift: int, day: int, serial: int) -> int:
     if not 1 <= gift <= SYM_GIFT_MAX:
         raise ValueError(f"gift index must be 1..{SYM_GIFT_MAX} for short codes")
     if not 0 <= day <= SYM_DAY_MAX:
-        raise ValueError("expiry is past this key type's epoch horizon; rebase the epoch")
+        raise ValueError("expiry day outside the 10-bit range")
     if not 0 <= serial <= SYM_SERIAL_MAX:
         raise ValueError("serial pool exhausted")
     return (gift << (SYM_DAY_BITS + SYM_SERIAL_BITS)) | (day << SYM_SERIAL_BITS) | serial
@@ -398,7 +403,8 @@ def parse_secret_blocks(scheme: str, text: str) -> list[dict]:
                 continue
             blocks.append({"note": str(item.get("note", item.get("label", "")))[:120],
                            "material": str(item["material"]).strip(),
-                           "active": bool(item.get("active", True))})
+                           "active": bool(item.get("active", True)),
+                           "epoch": item.get("epoch")})
         return _finalize_blocks(scheme, blocks)
 
     blocks = []
@@ -443,8 +449,8 @@ def _finalize_blocks(scheme: str, blocks: list[dict]) -> list[dict]:
                 raise ValueError(f"not hex: {material[:24]}...")
             if len(hx) < 32:
                 raise ValueError("a symmetric secret needs at least 16 bytes of hex")
-            out.append({"note": note, "material": hx, "public_key": "",
-                        "active": active})
+            row = {"note": note, "material": hx, "public_key": "",
+                   "active": active}
         elif scheme == "toy_ecc":
             hx = material.removeprefix("0x").strip()
             try:
@@ -452,17 +458,20 @@ def _finalize_blocks(scheme: str, blocks: list[dict]) -> list[dict]:
             except ValueError:
                 raise ValueError(f"not a hex scalar: {material[:24]}...")
             pub = toy_pubkey(d)
-            out.append({"note": note, "material": f"{d:016x}",
-                        "public_key": f"{pub[0]}:{pub[1]}", "active": active})
+            row = {"note": note, "material": f"{d:016x}",
+                   "public_key": f"{pub[0]}:{pub[1]}", "active": active}
         elif scheme == "rsa_file":
             try:
                 pub = rsa_public_from_private(material)
             except (ValueError, TypeError):
                 raise ValueError("not a PEM private key")
-            out.append({"note": note, "material": material,
-                        "public_key": pub, "active": active})
+            row = {"note": note, "material": material,
+                   "public_key": pub, "active": active}
         else:
             raise ValueError(f"unknown scheme {scheme!r}")
+        if block.get("epoch"):
+            row["epoch"] = str(block["epoch"])[:10]
+        out.append(row)
     return out
 
 
@@ -505,11 +514,16 @@ def parse_code_list(text: str) -> list[dict]:
 def godot_config(key_type: dict, gifts: list[dict], secrets: list[dict]) -> dict:
     """The per-key-type JSON a game reads: catalog plus verification
     material only. Private material never ships except the symmetric
-    secrets, which the verifier needs by design (speed bump)."""
+    secrets, which the verifier needs by design (speed bump).
+
+    Version 2: every symmetric secret entry is {secret, epoch}, because
+    the expiry bits count from the epoch of the secret that signed the
+    code. The top-level epoch stays as the fallback for entries without
+    one (old rows)."""
     scheme = key_type["scheme"]
     epoch = key_type.get("epoch") or DEFAULT_EPOCH
     out = {
-        "version": 1,
+        "version": 2,
         "key_type": key_type["name"],
         "scheme": scheme,
         "epoch": epoch.isoformat() if hasattr(epoch, "isoformat") else str(epoch),
@@ -523,7 +537,10 @@ def godot_config(key_type: dict, gifts: list[dict], secrets: list[dict]) -> dict
             "chars": SYM_CHARS, "alphabet": ALPHABET,
             "gift_bits": SYM_GIFT_BITS, "day_bits": SYM_DAY_BITS,
             "serial_bits": SYM_SERIAL_BITS, "mac_bits": SYM_MAC_BITS,
-            "secrets": [s["material"] for s in active],
+            "secrets": [{"secret": s["material"],
+                         "epoch": (s["epoch"].isoformat()
+                                   if s.get("epoch") else None)}
+                        for s in active],
         }
     elif scheme == "toy_ecc":
         out["toy_ecc"] = {

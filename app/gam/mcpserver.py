@@ -99,10 +99,11 @@ Hard conventions (violations are rejected, do not fight them):
   it. The tiers are honest: symmetric ships its shared secret, toy_ecc
   ships a public point over a deliberately small curve, and only rsa_file
   keeps a private key. Treat the first two as friction against cheating,
-  not security. The generator lives here. The export ships
-  codes/<key_type>.json plus godot/gam_codes.gd (verifier + redeem UI) to
-  the game. Access is a read gate (codes.view), and secret material reads
-  need codes.secrets.
+  not security. Symmetric codes carry 10 expiry bits from the signing
+  secret's epoch (1024 days), so a new secret renews the horizon. The
+  generator lives here. The export ships codes/<key_type>.json plus
+  godot/gam_codes.gd (verifier + redeem UI) to the game. Access is a read
+  gate (codes.view), and secret material reads need codes.secrets.
 - Floorplans are their own subtab kind (PLAN §47) backed by a GLOBAL object
   library (cell | edge | overlay types, each with a colour, an optional
   linked asset and an optional glyph), named palettes as saved selections,
@@ -775,12 +776,16 @@ async def create_code_gift(ctx: Context, key_type_id: str, label: str,
 
 
 @server.tool()
-async def add_code_secrets(ctx: Context, key_type_id: str, blocks: str) -> str:
+async def add_code_secrets(ctx: Context, key_type_id: str, blocks: str,
+                           epoch: str = "") -> str:
     """Paste secret blocks for a key type: hex lines (symmetric / toy_ecc),
     PEM private keys (rsa_file) or a JSON backup from the export button.
+    epoch (YYYY-MM-DD) is the day zero for this key's codes, default today.
     Duplicates are skipped. Needs codes.write."""
-    return await _post(ctx, f"/api/codes/key-types/{key_type_id}/secrets",
-                       {"blocks": blocks})
+    body = {"blocks": blocks}
+    if epoch:
+        body["epoch"] = epoch
+    return await _post(ctx, f"/api/codes/key-types/{key_type_id}/secrets", body)
 
 
 @server.tool()
