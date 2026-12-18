@@ -53,6 +53,16 @@ PERMS: list[dict] = [
      "hint": "the db-dump.json export option; the dump contains the users table"},
     {"key": "users.manage", "label": "Manage users & permissions",
      "group": "Admin", "hint": "the last holder can never be locked out"},
+    {"key": "codes.view", "label": "Open the Keys & codes screen", "group": "Codes",
+     "hint": "key types, gifts, generated codes"},
+    {"key": "codes.write", "label": "Manage key types, gifts and secrets",
+     "group": "Codes", "hint": "create/edit, secret blocks, imports"},
+    {"key": "codes.generate", "label": "Generate codes and secrets",
+     "group": "Codes", "hint": "issue codes, make key material"},
+    {"key": "codes.delete", "label": "Delete codes, gifts, secrets, key types",
+     "group": "Codes", "hint": "the ledger and its key material"},
+    {"key": "codes.secrets", "label": "View & export secret material",
+     "group": "Codes", "hint": "the raw secrets behind every code"},
 ]
 
 KEYS = {p["key"] for p in PERMS}
@@ -100,6 +110,13 @@ MUTATION_RULES: list[tuple[set, re.Pattern, Optional[str] | tuple]] = [
     # assets rules below.
     ({"PUT"}, re.compile(r"^/api/assets/[^/]+/source$"), "files.write"),
     ({"DELETE"}, re.compile(r"^/api/assets/[^/]+/source$"), "files.delete"),
+    # codes (PLAN §61): the narrow generate rules must come before the
+    # generic write rule; reads are gated in required_perm below
+    ({"POST"}, re.compile(r"^/api/codes/key-types/[^/]+/issue$"), "codes.generate"),
+    ({"POST"}, re.compile(r"^/api/codes/key-types/[^/]+/secrets/generate$"),
+     "codes.generate"),
+    ({"POST", "PATCH", "PUT"}, re.compile(r"^/api/codes(/|$)"), "codes.write"),
+    ({"DELETE"}, re.compile(r"^/api/codes(/|$)"), "codes.delete"),
     # DELETEs, by area
     ({"DELETE"}, re.compile(r"^/api/(tabs|subtabs|assets)(/|$)"), "library.delete"),
     ({"DELETE"}, re.compile(r"^/api/files(/|$)"), "files.delete"),
@@ -150,6 +167,13 @@ def required_perm(method: str, path: str) -> Optional[str | tuple]:
         return "users.manage"
     if method == "GET" and path.rstrip("/") == "/api/reports/completion":
         return "report.view"
+    # the Codes screen is gated as a whole; raw secret material is narrower
+    if method == "GET" and path.startswith("/api/codes"):
+        p = path.rstrip("/")
+        if (re.match(r"^/api/codes/secrets/[^/]+/material$", p)
+                or re.match(r"^/api/codes/key-types/[^/]+/secrets/export$", p)):
+            return "codes.secrets"
+        return "codes.view"
     if method in ("GET", "HEAD", "OPTIONS"):
         return None
     for methods, rx, key in MUTATION_RULES:

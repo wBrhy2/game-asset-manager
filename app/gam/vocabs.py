@@ -142,6 +142,12 @@ def namespaces(manageable: bool = False) -> list[dict]:
             """SELECT ct.field_schema AS schema, cv.payload AS payload
                FROM capability_values cv JOIN capability_types ct ON ct.id = cv.type_id""")
         payloads = [(r["schema"], r["payload"]) for r in cur.fetchall()]
+        # spawn mechanisms are the second payload carrier (PLAN §59)
+        cur.execute("SELECT field_schema FROM capability_types WHERE builtin_key = 'event'")
+        ev = cur.fetchone()
+        if ev:
+            cur.execute("SELECT mechanism FROM floorplan_spawns")
+            payloads += [(ev["field_schema"], r["mechanism"]) for r in cur.fetchall()]
 
     ns: dict[str, dict] = {}
 
@@ -322,6 +328,26 @@ def check_var_payloads(schema, payload) -> list[dict]:
     return errors
 
 
+def _spawn_mechanisms(cur, vocab: str):
+    """(schema, [(spawn id, subtab id, mechanism)]) for spawns whose Event
+    schema declares `vocab`. The second payload carrier beside
+    capability_values (PLAN §59). A plain sibling cursor keeps the rows
+    tuples whatever cursor factory the caller used."""
+    with cur.connection.cursor() as plain:
+        plain.execute("SELECT field_schema FROM capability_types "
+                      "WHERE builtin_key = 'event'")
+        row = plain.fetchone()
+        if not row:
+            return None, []
+        schema = row[0]
+        if not declares(schema, vocab):
+            return schema, []
+        plain.execute("""SELECT sp.id::text, a.subtab_id::text, sp.mechanism
+                         FROM floorplan_spawns sp
+                         JOIN assets a ON a.id = sp.asset_id""")
+        return schema, plain.fetchall()
+
+
 def usage(vocab: str, value: str) -> dict:
     """{"occurrences": int, "instances": int} for one registered value."""
     with db.get_conn() as conn, db.dict_cursor(conn) as cur:
@@ -336,6 +362,13 @@ def usage(vocab: str, value: str) -> dict:
             if not isinstance(r["payload"], dict) or not declares(r["schema"], vocab):
                 continue
             n = _count(r["payload"], r["schema"], vocab, value)
+            occurrences += n
+            instances += 1 if n else 0
+        schema, spawns = _spawn_mechanisms(cur, vocab)
+        for _sid, _sub, payload in spawns:
+            if not isinstance(payload, dict):
+                continue
+            n = _count(payload, schema, vocab, value)
             occurrences += n
             instances += 1 if n else 0
     return {"occurrences": occurrences, "instances": instances}
@@ -390,6 +423,19 @@ def rename(entry_id: str, new_value: str) -> dict:
                         "UPDATE capability_values SET payload = %s::jsonb, "
                         "updated_at = now() WHERE id = %s",
                         (Json(payload), value_id))
+                    touched_subtabs.add(str(subtab_id))
+                    renamed_instances += 1
+                    occurrences += n
+            schema, spawns = _spawn_mechanisms(cur, vocab)
+            for sid, subtab_id, payload in spawns:
+                if not isinstance(payload, dict):
+                    continue
+                n = _rewrite(payload, schema, vocab, old, new_value)
+                if n:
+                    cur.execute(
+                        "UPDATE floorplan_spawns SET mechanism = %s::jsonb, "
+                        "updated_at = now() WHERE id = %s",
+                        (Json(payload), sid))
                     touched_subtabs.add(str(subtab_id))
                     renamed_instances += 1
                     occurrences += n

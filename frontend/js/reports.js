@@ -92,6 +92,8 @@ window.GAMReports = (() => {
   async function buildFilters(host) {
     const box = document.createElement("div");
     box.className = "rep-filter-rows";
+    // host is used only for the Period re-render below; the caller mounts
+    // the returned node (see renderScreen).
 
     const tabOpts = [["", "All tabs"],
       ...(S.tabs || []).map(t => [t.id, t.name])];
@@ -151,7 +153,7 @@ window.GAMReports = (() => {
       groupRow.append(check("Group by " + DIM_LABEL[k], state.group.includes(k),
         (on, inp) => { if (!toggle(state.group, k, on)) inp.checked = true; refresh(); }));
     box.append(measureRow, groupRow);
-    host.append(box);
+    return box;
   }
 
   /* ------------------------------------------------------------- output */
@@ -338,18 +340,26 @@ window.GAMReports = (() => {
     syncPeople(data);
   }
 
+  let rendering = Promise.resolve();
   function renderScreen(host) {
-    host.innerHTML = "";
-    const head = el(`<div class="row rep-head"></div>`);
-    const h = el(`<h2>Completion report</h2>`);
-    const hint = el(`<span class="dim">approval counts across assets, files and capabilities</span>`);
-    head.append(h, hint);
-    host.append(head);
-    const filters = el(`<div class="card rep-filters"></div>`);
-    host.append(filters);
-    host.append(el(`<div id="rep-out"></div>`));
-    buildFilters(filters);
-    refresh();
+    // one pass at a time: the Period select re-enters here, and an
+    // un-awaited buildFilters used to mount a second #rep-out inside a
+    // detached card while refresh() kept painting the stale one
+    rendering = rendering.then(async () => {
+      host.innerHTML = "";
+      const head = el(`<div class="row rep-head"></div>`);
+      const h = el(`<h2>Completion report</h2>`);
+      const hint = el(`<span class="dim">approval counts across assets, files and capabilities</span>`);
+      head.append(h, hint);
+      host.append(head);
+      const filters = el(`<div class="card rep-filters"></div>`);
+      host.append(filters);
+      const out = el(`<div id="rep-out"></div>`);
+      host.append(out);
+      filters.append(await buildFilters(host));
+      await refresh();
+    }).catch(() => { /* a later render wins; stale DOM is cleared by it */ });
+    return rendering;
   }
 
   window.SCREENS.reports = { el: "#screen-reports", render: renderScreen };

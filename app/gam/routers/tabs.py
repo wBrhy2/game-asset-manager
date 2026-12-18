@@ -1,11 +1,12 @@
 """/api/tabs — creation makes the default subtab AND the library directories;
 renaming moves the directory; deleting trashes it. docs/PLAN.md §4.1."""
 import psycopg2
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel
 
-from .. import auth, config, db, fsstore, manifests, scopes
-from ..deps import Conflict, checked_name, move_asset_files, next_sort, repath_prefix, undo_moves, xact_lock
+from .. import auth, config, db, floorplans, fsstore, manifests, scopes
+from ..deps import (Conflict, Invalid, checked_name, move_asset_files, next_sort,
+                    repath_prefix, undo_moves, xact_lock)
 
 router = APIRouter()
 
@@ -47,6 +48,10 @@ class TabPatch(BaseModel):
 
 class ReorderBody(BaseModel):
     ids: list[str]
+
+
+class TabDeleteIn(BaseModel):
+    confirm: str | None = None
 
 
 @router.get("/api/tabs")
@@ -170,11 +175,14 @@ def patch_tab(tab_id: str, body: TabPatch, request: Request):
 
 
 @router.delete("/api/tabs/{tab_id}")
-def delete_tab(tab_id: str, request: Request):
+def delete_tab(tab_id: str, request: Request,
+               body: TabDeleteIn | None = Body(None)):
     """PLAN §15/§36: a tab is only deletable when it holds no subtabs. Empty
     tabs delete without a confirmation ritual (a stray JSON body is ignored).
-    Tab deletion never silently cascades content."""
+    Tab deletion never silently cascades content. §59: a spawn pool entry
+    targeting the tab is dropped only after the tab name is typed."""
     scopes.require_request(request, tab_id, "edit")
+    spawn_subs: list[str] = []
     with db.get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT name FROM tabs WHERE id = %s FOR UPDATE", (tab_id,))
@@ -190,6 +198,24 @@ def delete_tab(tab_id: str, request: Request):
                 raise Conflict(
                     f"tab still has {n_subs} subtab(s); delete them first "
                     "(tabs never cascade-delete content)")
+            guard = floorplans.spawn_refs_for(cur, "tab", tab_id)
+            if guard["refs"]:
+                confirm = ((body.confirm if body else "") or "").strip()
+                if not confirm:
+                    raise HTTPException(status_code=409, detail={
+                        "needs_confirmation": True,
+                        "confirm_value": name,
+                        "spawns": guard["refs"],
+                        "message": f"'{name}' is targeted by {len(guard['refs'])} "
+                                   f"spawn pool entr(y/ies)",
+                    })
+                if confirm != name:
+                    raise Invalid([{
+                        "field": "confirm", "code": "mismatch",
+                        "message": f"Type the tab name '{name}' exactly "
+                                   f"to drop the spawn entries"}])
+                floorplans.drop_spawn_refs(cur, "tab", tab_id)
+                spawn_subs = guard["subtabs"]
             cur.execute(
                 """DELETE FROM capability_values WHERE type_id IN
                    (SELECT ct.id FROM capability_types ct
@@ -199,6 +225,7 @@ def delete_tab(tab_id: str, request: Request):
             )  # defensive: no subtabs means none should exist
             cur.execute("DELETE FROM tabs WHERE id = %s", (tab_id,))
     moved_to = fsstore.trash_dir(fsstore.tab_dir(name), f"tab-{name}")
+    manifests.sync_subtabs(spawn_subs)
     return {"ok": True, "library_trashed_to": str(moved_to) if moved_to else None}
 
 

@@ -31,7 +31,7 @@ Field attributes: `key` (payload key), `label`, `type`, `required`,
 | `int` | integer (honors `min`/`max`) |
 | `num` | number |
 | `bool` | boolean |
-| `scalar` | number, string, or boolean (shape only. For `game_var` amounts the typed-var hook decides which, see the Event payload below) |
+| `scalar` | number, string, or boolean (shape only, the typed-var hook decides which for `game_var` amounts, see the Event payload below) |
 | `color` | array `[r,g,b,a]`, each 0..1 |
 | `size` | object `{"w": int, "h": int}` |
 | `range` | number or `[min, max]` |
@@ -78,10 +78,10 @@ payloads get the same defaults the UI seeds (e.g. outcome `weight` 100).
 
 Each segment may carry an optional `image` (a file_ref, added in
 migration 018): a library picker for art that illustrates that line or
-effect. It resolves to `{ref, role, file}` in the export tree (see).
-And an optional `target` (an obj_ref, migration 022): the tab, subtab or
-asset whose variables the row acts on, resolved to a name locator in
-the export (see section 5).
+effect. It resolves to `{ref, role, file}` in the export tree (see
+section 5). And an optional `target` (an obj_ref, migration 022): the
+tab, subtab or asset whose variables the row acts on, resolved to a
+name locator in the export (see section 5).
 
 `kind` values come from the `event_segment_kind` vocab (text,
 requirement, choice, outcome, effect). Add a vocab value and the editor
@@ -114,6 +114,9 @@ Empty scope = everything. Defaults:
 {"resize": true, "resample": "nearest",
  "include_refs": false, "include_previews": false,
  "emit_text": true, "emit_animations": true, "emit_floorplans": true,
+ "emit_godot_animations": true, "emit_godot_text": true,
+ "emit_godot_events": true, "emit_godot_floorplan": true,
+ "emit_codes": true, "emit_godot_codes": true,
  "emit_db_dump": false,
  "strict_finals": false, "prune": false, "respect_hand_edits": true}
 ```
@@ -124,9 +127,14 @@ Empty scope = everything. Defaults:
 - `respect_hand_edits`: the divergence guard. Files in `output/` whose
   current sha256 differs from the last manifest's `output_sha` are left
   alone and reported as `conflicts`.
-- `emit_floorplans`: write each floorplan asset's JSON and the generic
-  `gam_floorplan.gd` importer. On by default, harmless when no
-  floorplans exist.
+- `emit_floorplans`: write each floorplan asset's JSON. On by default,
+  harmless when no floorplans exist.
+- `emit_codes`: write each usable key type's `codes/<key_type>.json`.
+  On by default, harmless when no key type exists.
+- `emit_godot_*`: ship the matching Godot helper under `godot/` (the four
+  loaders in Reading exports from Godot, plus the code verifier in
+  Redeemable codes). All five are on by default. Each checkbox
+  on the Export screen keeps its value between visits.
 
 ![Export screen with scope tree and options](img/r07-export-preview.png)
 
@@ -169,8 +177,8 @@ Approved-only sprite animation registry, keyed `tab/subtab/name`. An
 asset appears only when it has an **approved** `sprite_strip` and a
 final file. Defaults are omitted: `null`, `0`, `false` and `""` values
 drop out of the strip record and each clip payload (vocab **strings**
-are not falsy, so a default like `"direction": "none"` still appears -
-compare against the strip record, not the UI labels).
+are not falsy, so a default like `"direction": "none"` still appears.
+Compare against the strip record, not the UI labels).
 
 ```json
 {
@@ -195,10 +203,9 @@ overrides appear renamed to consumer keys: `offset_x/y` →
 (each only when non-zero, and only on the strip record. Clips carry
 `start_col/start_row/frame_count/duration/direction/loop` and nothing else).
 `loop` is the
-exception that proves the rule: a strip's or clip's
-`"loop": false` is **kept** (looping is the consumer default, so
-`true` is what gets omitted), and strip `rows` appears only when
-explicitly set. Otherwise consumers compute `ceil(frames /
+exception: a strip's or clip's `"loop": false` is **kept** (looping is
+the consumer default, so `true` is what gets omitted), and strip `rows`
+appears only when explicitly set. Otherwise consumers compute `ceil(frames /
 frames_per_row)` (with a single row when `frames_per_row` is absent).
 
 **Frame traversal**: build the scan list of grid cells below
@@ -279,7 +286,7 @@ every mirror re-sync already speak the new name.
 
 Optional full relational dump: `_dumped_at` plus all rows of `tabs`,
 `subtabs`, `assets`, `files`, `capability_types`, `capability_values`,
-`approval_events`, `vocab_entries` (with per-value notes,),
+`approval_events`, `vocab_entries` (with per-value notes),
 `vocab_entry_types`, `vocab_descriptions`, `subtab_templates`,
 `app_settings`, `users`. Per-row
 `created_at`/`updated_at` are stripped (an approval event keeps its own
@@ -336,8 +343,8 @@ it: missing rows are created. Existing names are **not** touched while a
 choice is pending. An overwrite attempt answers
 409 `{import_mode, conflict_names}` and the UI pops a replace-or-rename
 dialog. `on_conflict: "replace"` fully redefines by name (built-ins
-included, since they are editable by design. `builtin_key`/`is_builtin` are
-never changed). `on_conflict: "rename"` imports the collisions as
+included, since they are editable by design, and `builtin_key`/
+`is_builtin` are never changed). `on_conflict: "rename"` imports the collisions as
 `"Name (2)"` copies (renamed types lose their `builtin_key`). Owned names
 are skipped with a reason either way, and nothing is ever deleted.
 Response: `{mode, created, updated, renamed, skipped, errors,
@@ -398,154 +405,66 @@ path, so the mirror stays uuid-free and rebuild can re-resolve it.
 
 ## 9. Reading exports from Godot
 
-The semantics are described in the sections above. This section is the
-copy-into-your-project
-half: where the files go, then two scripts that read them exactly per
-contract. `animations.json` and `text/` are the game-facing data.
-`manifest.json` records what the run wrote, and doubles as a content
-index (`tabs[].subtabs{}.assets[]`) when a game wants one.
+The semantics are described in the sections above. The game-facing
+reading code is no longer copied from this page: every export ships it.
+Four loader scripts land under `godot/`, and the app repo keeps the same
+bytes as its canonical `app/gam/gam_*.gd` sources, so one version exists.
+
+```
+godot/gam_animations.gd    GamAnimations: animations.json -> SpriteFrames
+godot/gam_text.gd          GamText: text/*.json records + locators
+godot/gam_events.gd        GamEvents: event flow helpers (examples)
+godot/gam_floorplan.gd     GamFloorplan: plan data, movement helpers + default art (section 10)
+```
+
+Each script is a `RefCounted` class with static functions only and no
+project state. Each carries `ROOT` at the top (`res://gam` by default, a
+static var so it can be set once at startup): the JSON stores
+export-relative paths, and `ROOT` maps them onto whatever you named the
+copied folder. Bad input never crashes. A missing key, file or malformed
+JSON warns. The return is an empty Dictionary, a result with no entries,
+or null.
 
 ### 9.1 Getting `output/` into the project
 
 Copy the game-data part of the export into one fixed folder, e.g.
 `res://gam/`:
 
-- Copy in: `assets/`, `animations.json`, `text/` (plus `refs/` and
-  `previews/` only if you exported them and the game uses them, and
-  `manifest.json` only if you want its full tree as a content index).
+- Copy in: `assets/`, `animations.json`, `text/`, `godot/` (plus
+  `floorplans/`, `refs/` and `previews/` only if you exported them and
+  the game uses them, and `manifest.json` only if you want its full tree
+  as a content index).
 - Leave out: `db-dump.json` (a DB record, ids included),
   `.staging/` and `.archive/` (pipeline internals).
-- Every `src` and `file` string in the JSONs is relative to the export
-  root, so one folder constant (the `ROOT` at the top of both scripts)
-  maps them onto the project folder.
 - Re-exporting means replacing that folder's contents and letting the
   editor reimport. Names are the identity, so code keyed by
   `tab/subtab/name` never needs edits after a rename-only change.
 
-### 9.2 `animations.json` -> `SpriteFrames` (copy-paste)
+A different folder layout means setting `ROOT` once at startup
+(`GamRuntime.configure`, section 9.5, does it for every loader) or
+editing the line per script you use. The loaders are plain scripts.
+Vendor or edit them as needed.
 
-Save as `gam_animations.gd`. It implements exactly: the grid
-fallbacks (`frames_per_row` absent = one row, `rows` absent =
-`ceil(frames / frames_per_row)`), the scan with edge wrap and
-cyclic clip slicing, `sheet_offset_*` as the grid origin and
-`frame_padding_*` as the gutter between cells (each frame stays
-`frame_w x frame_h`), the loop default, and `duration` as **seconds per
-frame** (animation speed is pinned to 1.0 so frame durations are
-literal seconds. Absent duration plays at the viewer default 0.25 s).
+### 9.2 `GamAnimations`
 
-```gdscript
-class_name GamAnimations
-extends RefCounted
+Reads `animations.json` and builds one `SpriteFrames` per registry key
+(`Tab/Subtab/Asset`). It implements exactly: the grid fallbacks
+(`frames_per_row` absent = one row, `rows` absent =
+`ceil(frames / frames_per_row)`), the scan with edge wrap and cyclic
+clip slicing, `sheet_offset_*` as the grid origin and `frame_padding_*`
+as the gutter between cells (each frame stays `frame_w x frame_h`), the
+loop default, and `duration` as seconds per frame (animation speed is
+pinned to 1.0 so frame durations are literal seconds. Absent duration
+plays at the viewer default 0.25 s). This mirrors the in-app strip and
+clip viewers.
 
-const ROOT := "res://gam"          # the folder from 9.1
-const DEFAULT_FRAME_TIME := 0.25   # the ▶ viewer's default per-frame time
-
-static func registry() -> Dictionary:
-	var text := FileAccess.get_file_as_string(ROOT + "/animations.json")
-	return JSON.parse_string(text) if text != "" else {}
-
-## One SpriteFrames per registry key ("sprites/enemies/drone"):
-## an animation per clip, plus "strip" (the full scan) unless a clip
-## already owns that name.
-static func build_sprite_frames(key: String) -> SpriteFrames:
-	var s: Dictionary = registry().get(key, {})
-	assert(not s.is_empty(), "no such key in animations.json: " + key)
-	var sf := SpriteFrames.new()
-	for stale in ["idle", "default"]:     # fresh SpriteFrames ships one
-		if sf.has_animation(StringName(stale)):
-			sf.remove_animation(StringName(stale))
-	var tex := _texture(s)
-	var g := _grid(s)
-	var clips: Dictionary = s.get("clips", {})
-	if not clips.has("strip"):
-		_add_anim(sf, tex, s, g, &"strip",
-			_scan(g, String(s.get("play_direction", "")) == "vertical"),
-			DEFAULT_FRAME_TIME, s.get("loop", true))
-	for clip_name in clips:
-		var c: Dictionary = clips[clip_name]
-		var dur := float(c.get("duration", 0.0))
-		_add_anim(sf, tex, s, g, StringName(clip_name),
-			_clip_cells(c, g),
-			dur if dur > 0.0 else DEFAULT_FRAME_TIME, c.get("loop", true))
-	return sf
-
-## The standby frame as a single texture.
-static func standby_texture(key: String) -> Texture2D:
-	var s: Dictionary = registry().get(key, {})
-	var g := _grid(s)
-	var cell := clampi(int(s.get("standby", 0)), 0, maxi(0, g["total"] - 1))
-	return _frame(s, g, cell)
-
-# --- internals: the grid math, same as frontend/js/anim.js ---
-
-static func _texture(s: Dictionary) -> Texture2D:
-	return load(ROOT + "/" + String(s["src"]))
-
-static func _grid(s: Dictionary) -> Dictionary:
-	var total := int(s.get("frames", 0))
-	var per_row := int(s.get("frames_per_row", 0))
-	if per_row <= 0:
-		per_row = maxi(1, total)
-	var rows := int(s.get("rows", 0))
-	if rows <= 0:
-		rows = maxi(1, int(ceil(float(total) / per_row)))
-	return {"total": total, "per_row": per_row, "rows": rows}
-
-static func _scan(g: Dictionary, vertical: bool) -> Array:
-	var cells: Array = []
-	if vertical:
-		for c in g["per_row"]:
-			for r in g["rows"]:
-				if r * g["per_row"] + c < g["total"]:
-					cells.append(r * g["per_row"] + c)
-	else:
-		for i in g["total"]:
-			cells.append(i)
-	return cells
-
-static func _clip_cells(c: Dictionary, g: Dictionary) -> Array:
-	var scan := _scan(g, String(c.get("direction", "")) == "vertical")
-	if scan.is_empty():
-		return [0]
-	var start: int = (int(c.get("start_row", 0)) * int(g["per_row"])
-		+ int(c.get("start_col", 0))) % int(g["total"])
-	if start < 0:
-		start += g["total"]
-	var at := maxi(0, scan.find(start))
-	var order: Array = []
-	for i in maxi(1, int(c.get("frame_count", 1))):
-		order.append(scan[(at + i) % scan.size()])
-	return order
-
-static func _add_anim(sf: SpriteFrames, tex: Texture2D, s: Dictionary,
-		g: Dictionary, anim: StringName, cells: Array,
-		frame_time: float, does_loop: bool) -> void:
-	sf.add_animation(anim)
-	sf.set_animation_speed(anim, 1.0)          # durations are seconds
-	sf.set_animation_loop(anim, does_loop)
-	for cell in cells:
-		sf.add_frame(anim, _frame_at(tex, s, g, int(cell)), frame_time)
-
-static func _frame(s: Dictionary, g: Dictionary, cell: int) -> Texture2D:
-	return _frame_at(_texture(s), s, g, cell)
-
-static func _frame_at(tex: Texture2D, s: Dictionary, g: Dictionary,
-		cell: int) -> Texture2D:
-	var per_row: int = g["per_row"]
-	var col := cell % per_row
-	var row := int(cell / per_row)
-	var fw := int(s.get("frame_w", 0))
-	var fh := int(s.get("frame_h", 0))
-	var atlas := AtlasTexture.new()
-	atlas.atlas = tex
-	atlas.region = Rect2(
-		int(s.get("sheet_offset_x", 0))
-			+ col * (fw + int(s.get("frame_padding_x", 0))),
-		int(s.get("sheet_offset_y", 0))
-			+ row * (fh + int(s.get("frame_padding_y", 0))),
-		fw, fh)
-	return atlas
-```
+| Function | Returns |
+| --- | --- |
+| `GamAnimations.registry()` | the parsed registry Dictionary |
+| `GamAnimations.keys()` | registry keys, sorted |
+| `GamAnimations.has_key(key)` | bool |
+| `GamAnimations.build_sprite_frames(key)` | one animation per clip, plus `strip` (the full scan) unless a clip owns that name. Empty frames and a warning for a bad key or sheet |
+| `GamAnimations.standby_texture(key)` | the standby frame as a texture, or null |
 
 Usage:
 
@@ -555,146 +474,133 @@ $AnimatedSprite2D.frames = GamAnimations.build_sprite_frames(
 $AnimatedSprite2D.play("fly")        # or "hit", or "strip"
 ```
 
-### 9.3 `text/*.json` -> records + flow tree
+### 9.3 `GamText`
 
-Save as `gam_text.gd`. The records themselves are plain dictionaries.
-The parts worth having code for are the directory walk, the `file_ref`
-locator resolution, and one reading of the Event flow tree. GAM
-ships the flow, your runtime assigns the interaction: the segment-kind
-table in [Core concepts](concepts.md) is the slot contract, and the
-matching below is an example, not a mandate.
+Reads the `text/` tree. Records stay plain dictionaries.
+
+| Function | Returns |
+| --- | --- |
+| `GamText.record_path(tab, subtab, name)` | that record's path under `ROOT` |
+| `GamText.load_record(path)` | Dictionary, `{}` when missing or malformed |
+| `GamText.load_record_by_ref(tab, subtab, name)` | the same, via `record_path` |
+| `GamText.all_records()` | every record under `ROOT + "/text"`, dot-dirs skipped (an optional `dir` argument overrides) |
+| `GamText.capability(record, cap_name, label)` | one payload Dictionary. Pass `label` for a many-cardinality type. `{}` when absent |
+| `GamText.locator_texture(loc)` | the `{"ref", "role", "file"}` locator's texture. null when `file` is null (art outside the export) or missing |
+
+Usage:
 
 ```gdscript
-class_name GamText
-extends RefCounted
-
-const ROOT := "res://gam"          # same folder constant as 9.1
-
-static func load_record(path: String) -> Dictionary:
-	var text := FileAccess.get_file_as_string(path)
-	return JSON.parse_string(text) if text != "" else {}
-
-## Every text/<tab>/<subtab>/<name>.json under res://gam/text.
-static func all_records(dir: String = ROOT + "/text") -> Array:
-	var out: Array = []
-	_collect(dir, out)
-	return out
-
-static func _collect(dir: String, out: Array) -> void:
-	var d := DirAccess.open(dir)
-	if d == null:
-		return
-	d.list_dir_begin()
-	var n := d.get_next()
-	while n != "":
-		if not n.begins_with("."):
-			var p := dir.path_join(n)
-			if d.current_is_dir():
-				_collect(p, out)
-			elif n.ends_with(".json"):
-				out.append(load_record(p))
-		n = d.get_next()
-	d.list_dir_end()
-
-## A resolved file_ref locator {"ref", "role", "file"} -> texture.
-## file is null when the art sits outside the export scope.
-static func locator_texture(loc: Dictionary) -> Texture2D:
-	if loc.is_empty() or loc.get("file") == null:
-		return null
-	return load(ROOT + "/" + String(loc["file"]))
-
-# --- example Event flow reading (capabilities.event.segments) ---
-
-static func roll_outcome(outcomes: Array) -> Dictionary:
-	var total := 0.0
-	for o in outcomes:
-		total += float(o.get("weight", 100))
-	var x := randf() * total
-	for o in outcomes:
-		x -= float(o.get("weight", 100))
-		if x <= 0.0:
-			return o
-	return outcomes.back() if not outcomes.is_empty() else {}
-
-static func gate_opens(vars: Dictionary, seg: Dictionary) -> bool:
-	var v := String(seg.get("param", ""))
-	var a: Variant = seg.get("amount")
-	if v == "" or a == null:
-		return true                       # empty gate is always valid
-	if a is int or a is float:
-		return float(vars.get(v, 0)) >= float(a)  # threshold: your side
-	return vars.get(v) == a               # string/bool: equality
-
-static func apply_effect(vars: Dictionary, seg: Dictionary) -> void:
-	var v := String(seg.get("param", ""))
-	var a: Variant = seg.get("amount")
-	if v == "" or a == null:
-		return                            # no-op row
-	if a is int or a is float:
-		vars[v] = float(vars.get(v, 0)) + a   # number = delta
-	else:
-		vars[v] = a                       # string/bool = assignment
-
-## Depth-first walk: requirement rows gate their subtree, choice rows
-## delegate to `choose` (which rolls `roll_outcome` over the offered
-## outcome children), effect rows mutate your game-variable Dictionary,
-## and `show` receives every segment with text or an image to display.
-static func walk_flow(segments: Array, vars: Dictionary, show: Callable,
-		choose: Callable) -> void:
-	for seg in segments:
-		var s: Dictionary = seg
-		match String(s.get("kind", "")):
-			"requirement":
-				if not gate_opens(vars, s):
-					continue
-			"choice":
-				var taken: Dictionary = \
-					choose.call(s.get("children", [])) if choose.is_valid() else {}
-				walk_flow(taken.get("children", []), vars, show, choose)
-				continue
-			"effect":
-				apply_effect(vars, s)
-		if (s.get("text") != null and String(s["text"]) != "") \
-				or s.get("image") != null:
-			show.call(s)
-		walk_flow(s.get("children", []), vars, show, choose)
+for rec in GamText.all_records():
+    var body := GamText.capability(rec, "text_body").get("body", "")
 ```
 
-Note the walk passes whole `seg` dictionaries to `show`/`choose`: an
+### 9.4 `GamEvents`
+
+Reads Event flow rows so your conversation UI can drive them.
+GAM ships the flow. Your game owns the meaning of the row kinds, the
+variable names and the object targets. The helpers implement the shipped
+slot convention: numbers act as deltas or thresholds, strings and bools
+as assignments or equality gates, weights roll outcomes. That is an
+example, not a mandate. Extend or replace the helpers as needed. The
+records are plain dictionaries either way.
+
+| Function | Role |
+| --- | --- |
+| `GamEvents.segments(record)` | the flow rows of a text record, `{}`-safe |
+| `GamEvents.walk(segments, vars, show, choose)` | requirement rows gate their subtree, choice rows delegate to `choose(children)` (which returns the taken outcome row), effect rows mutate your game-variable Dictionary, and `show(seg)` receives every segment with text or an image |
+| `GamEvents.roll_outcome(outcomes)` | weighted pick (`weight` default 100), ready-made `choose` |
+| `GamEvents.gate_opens(vars, seg)` | requirement example: threshold on numbers, equality on strings and bools |
+| `GamEvents.apply_effect(vars, seg)` | effect example: delta on numbers, assignment on strings and bools |
+| `GamEvents.target_ref(seg)` | the row's target locator Dictionary or `{}` |
+| `GamEvents.image_ref(seg)` | the row's image locator Dictionary or `{}`. Resolve it with `GamText.locator_texture` |
+
+Usage:
+
+```gdscript
+var vars := {"credits": 50}
+GamEvents.walk(GamEvents.segments(record), vars,
+	func(seg): show_line(seg, GamEvents.image_ref(seg)),
+	GamEvents.roll_outcome)
+```
+
+Note the walk passes whole `seg` dictionaries to `show`: an
 image-carrying segment, a `choice` label, and the `{ref, role, file}`
 locator all live on the same row, so presentation stays in your
 runtime's hands.
 
-If your events also carry `target` locators, read
-`seg.get("target", {})` at the `apply_effect` call: with
-`target.kind == "asset"` the usual reading is per-object variables -
-resolve `target.ref` (`"Characters/NPCs/npc1"`) to your game's NPC record
-and apply the amount to *its* variable Dictionary, falling back to the
-global pool when `ref` is null (untargeted or deleted target, reported
-as `dangling_obj_ref` by the integrity audit). The script above keeps
-only the global reading for brevity.
+If your events also carry `target` locators, read `GamEvents.target_ref`
+where you call `apply_effect`. With `target.kind == "asset"` the usual
+reading is per-object variables. Resolve `target.ref`
+(`"Characters/NPCs/npc1"`) to your game's NPC record and apply the
+amount to *its* variable Dictionary. Fall back to the global pool when
+`ref` is null (untargeted or deleted target, reported as
+`dangling_obj_ref` by the integrity audit). The helper only edits the
+Dictionary you hand it.
 
-## 10. `output/floorplans/` and the runtime importer
+### 9.5 Optional Godot addon
 
-Floorplan subtabs export one JSON per asset plus ONE generic importer,
-never a generated static layout:
+The repo's `godot-addon/` folder packages the wiring as an addon. It is
+convenience, not a requirement, and it ships no loader copies: install
+it after copying an export (section 9.1).
+
+1. Copy `godot-addon/addons/gam/` into your project's `addons/`.
+2. Enable **GAM** in Project > Project Settings > Plugins. The plugin is
+   minimal: it only warns when the exported loaders are missing.
+3. Add a `GamMap` node (Node2D) to a scene and set `plan_path`,
+   `root_path` and `cell_size` in the inspector.
+
+`GamMap` builds the plan with `GamFloorplan.build`. Generated nodes carry
+no owner, so nothing is baked into the `.tscn`. `factories` maps type
+names to `PackedScene`s, `preview_in_editor` draws the plan in the 2D
+editor too, and `warnings()` returns the loader's `gam_warnings` entries.
+
+From code:
+
+| Function | Role |
+| --- | --- |
+| `GamRuntime.configure(root)` | points `ROOT` of every loader at one folder |
+| `GamRuntime.resolve(path)` | a relative path joined onto `root` (res:// and user:// pass through) |
+| `GamRuntime.plan(path)` | `GamFloorplan.load_plan` through `root` |
+| `GamRuntime.record(tab, subtab, name)` | one text record |
+| `GamRuntime.frames(key)` | `GamAnimations.build_sprite_frames` |
+| `GamRuntime.segments(record)` | `GamEvents.segments` |
+| `GamRuntime.loaders_present()` | whether `godot/gam_floorplan.gd` exists under `root` |
+
+
+## 10. `output/floorplans/` and `GamFloorplan`
+
+Floorplan subtabs export one JSON per asset, never a generated static
+layout. Reading them is the shipped `godot/gam_floorplan.gd` loader
+(section 9), not a copy-paste script:
 
 ```
-floorplans/gam_floorplan.gd
 floorplans/<tab>/<subtab>/<name>.json
+godot/gam_floorplan.gd                     the loader (registers GamFloorplan)
+floorplans/gam_floorplan.gd                compatibility copy (this release only)
 ```
+
+Exports keep writing the legacy copy under `floorplans/` for one release
+cycle so existing `preload` paths keep working. That copy is the same
+code minus its `class_name` line: the global class always registers from
+`godot/gam_floorplan.gd`. The next release drops it.
 
 ```json
 {
-  "format": "gam-floorplan/1",
+  "format": "gam-floorplan/3",
   "name": "dungeon", "width": 8, "height": 6,
   "default_edge": "wall",
+  "spawn": [1, 2],
   "types": {
     "cell":    {"stone": {"color": "#884444", "auto_wall": true,
-                          "default_edge": "wall",
+                          "default_edge": "wall", "passable": true,
                           "asset": {"ref": "Ships/Tiles/stone",
                                     "file": "assets/Ships/Tiles/stone.png"}}},
-    "edge":    {"wall":  {"color": "#aa3333", "asset": null}},
+    "edge":    {"wall":  {"color": "#aa3333", "blocks_movement": true,
+                          "blocks_sight": true, "is_door": false,
+                          "asset": null},
+                "door":  {"color": "#33aacc", "blocks_movement": false,
+                          "blocks_sight": false, "is_door": true,
+                          "asset": null}},
     "overlay": {"plant": {"color": "#22aa44", "symbol": "1", "asset": null}}
   },
   "rows": [{"y": 0, "runs": [[0, 3, "stone"], [3, 2, "grass"]]}],
@@ -704,7 +610,22 @@ floorplans/<tab>/<subtab>/<name>.json
   "portals": [{"name": "dungeon-entry", "label": "Entrance", "x": 0, "y": 0,
                "link": {"name": "dungeon-exit", "tab": "Ships",
                         "subtab": "maps", "asset": "dungeon2",
-                        "color": "#c58af9"}}]
+                        "color": "#c58af9"}}],
+  "spawns": [
+    {"tag": "enemies", "cell": [1, 2],
+     "trigger": {"kind": "on_enter", "key": "door_open"},
+     "count": 2, "max_active": 3, "cooldown": 10,
+     "mechanism": {"segments": [...]},
+     "entries": [
+       {"target": {"ref": "Ships/Enemies/drone", "kind": "asset",
+                   "tab": "Ships", "subtab": "Enemies", "asset": "drone"},
+        "weight": 70, "chance": 70.0},
+       {"target": {"ref": "Ships/Props", "kind": "subtab",
+                   "tab": "Ships", "subtab": "Props"},
+        "weight": 30, "chance": 30.0,
+        "members": [{"ref": "Ships/Props/crate",
+                     "file": "assets/Ships/Props/crate.png"}]}]}
+  ]
 }
 ```
 
@@ -718,20 +639,56 @@ floorplans/<tab>/<subtab>/<name>.json
   (both ends read the same value). A `link` of `null` means unlinked.
 - A type's `asset` locator names the linked library asset. `file` is the
   export-tree path only when that asset is in this export and has a final.
+- `spawns` are tagged spawn points. The `tag` is unique inside the plan and
+  doubles as its state-variable key in the game. `cell` is the marker.
+  `trigger` is `{kind, key}`. The kind comes from the `spawn_trigger`
+  namespace: on_load, on_enter, on_timer, on_var, on_event, or any value a
+  game invents. The key is its parameter, such as a variable name, seconds
+  or an event tag.
+- `entries` is the weighted pool. `chance` is the normalized percentage of
+  the weights. One entry at 100% is a fixed sprite. Several entries are a
+  pool. A target can name a whole tab, a subtab or one asset. Group targets
+  also carry `members`: the assets they resolve to. A game can pick one
+  without walking the export tree.
+- `mechanism` is the same segment tree as an Event capability value
+  (requirements, choices, outcomes, effects). Read it with `GamEvents`.
+  `count`, `max_active` (0 = no cap) and `cooldown` bound the runtime.
+- `spawn` is the v2 compatibility field: `[x, y]` of the spawn tagged
+  `player`, or `null`. New code reads `spawns`.
+- Movement data lives on the TYPE, not on each painted cell. A cell type
+  carries `passable`. An edge type carries `blocks_movement`,
+  `blocks_sight` and `is_door`. An in-cell type carries none of them.
+  Every wall of one type blocks the same way.
+- `is_door` is a marker, not runtime state. A doorway can be walkable and
+  still be a door. The game decides when it opens or closes.
+- Every version only ADDS fields. A v1 plan still loads: every flag
+  defaults to passable/open and there are no spawns. A v2 plan's one spawn
+  reads as a `player` record.
 
 ![Floorplan editor JSON view of the exported plan shape](img/m45-floorplan-json.png)
 
-Copy `floorplans/` into your project and read it at runtime:
+Copy `godot/` and `floorplans/` into your project and read plans at runtime:
 
 ```gdscript
-const GamFloorplan = preload("res://gam/floorplans/gam_floorplan.gd")
+const GamFloorplan = preload("res://gam/godot/gam_floorplan.gd")
 
 var plan := GamFloorplan.load_plan("res://gam/floorplans/Ships/maps/dungeon.json")
 var cells := GamFloorplan.cells(plan)            # Vector2i -> type name
 var edges := GamFloorplan.edges(plan)            # [{type, a, b, center}]
 var glyphs := GamFloorplan.placement_glyphs(plan)  # [{type, glyph, cell}]
+var portals := GamFloorplan.portals(plan)        # [{name, label, cell, link}]
+var overlay_types := GamFloorplan.types_of(plan, "overlay")
+var spawn = GamFloorplan.spawn_point(plan)       # v2 compat Vector2i or null
+var spawns := GamFloorplan.spawns(plan)          # [{tag, cell, trigger, entries, ...}]
+var enemies := GamFloorplan.spawn_by_tag(plan, "enemies")
+var rng := RandomNumberGenerator.new()
+var pick := GamFloorplan.roll_spawn(enemies, rng)  # weighted entry or {}
+var blocked := GamFloorplan.blocked_cells(plan)  # [{cell, type}]
+var walls := GamFloorplan.blocked_edges(plan)    # edges + blocks_sight, door
+var doors := GamFloorplan.door_edges(plan)       # the same records, doors only
 
-# Optional: build nodes from your own scenes.
+# Optional factories for your own scenes. Types without one use the
+# exported art, then a color/glyph fallback.
 var factories := {
     "stone": preload("res://scenes/stone_tile.tscn"),
     "wall": func(info): return WallPiece.new(),
@@ -739,6 +696,74 @@ var factories := {
 GamFloorplan.build(plan, factories, self, Vector2(16, 16))
 ```
 
+`build` draws every item even with no factories. It uses a factory when
+you supply one. Otherwise it draws the type's linked texture from
+`asset.file` for cells and placements. Edges stay lines, and portals stay
+diamonds plus labels. Without art, the fallback is the type colour or
+glyph. Textures load once per build. Relative paths resolve against
+`GamFloorplan.ROOT` (`res://gam` by default, a static var at the top of
+the file). Set it once for a different layout. A `res://` or `user://` path
+in the JSON is used as given. Bad art never crashes a build. The item
+falls back, and the returned root's `gam_warnings` metadata lists each
+failed path once as `{code, path, type, layer}`.
+
 `build` is an example, not a contract: the accessors return plain
 dictionaries, so a TileMapLayer, a custom renderer, or a gameplay grid can
 consume the same data without the builder.
+
+The movement helpers report only painted types. An empty cell is outside
+the plan, and the game decides what absence means. `build()` stays the safe
+default. A TileMap mapping needs a tile set, a tile size and collision
+polygons, all game configuration, so the export ships the data and helpers
+instead of a tilemap builder.
+
+## 11. `output/codes/` and `GamCodes`
+
+One file per usable key type, written by `emit_codes`:
+
+```json
+{
+  "version": 1,
+  "key_type": "gift_cards",
+  "scheme": "symmetric",
+  "epoch": "2026-01-01",
+  "gifts": [
+    {"index": 1, "label": "Starter pack", "kind": "item",
+     "value": {"id": "sword"}}
+  ],
+  "symmetric": {
+    "chars": 8, "alphabet": "0123456789ABCDEFGHJKMNPQRSTVWXYZ",
+    "gift_bits": 5, "day_bits": 10, "serial_bits": 13, "mac_bits": 12,
+    "secrets": ["<active hex secret>"]
+  }
+}
+```
+
+- `gifts` omits retired entries. The `index` is the only thing a code
+  carries, so the catalog is the reward list.
+- The scheme block carries verification material only. `symmetric` adds
+  the layout and every active secret. `toy_ecc` adds the curve constants
+  and the public points. `rsa_file` adds the RSA public keys.
+- `epoch` is the symmetric expiry base. A key type with no gifts or no
+  active secret writes no file.
+- The first two schemes are friction against cheating, not security. The
+  symmetric secrets ship because the verifier needs them, and the toy
+  curve is small on purpose. Never put a private key in a game.
+
+`emit_godot_codes` writes `godot/gam_codes.gd`, the verifier for all three
+schemes:
+
+```gdscript
+const GamCodes = preload("res://gam/godot/gam_codes.gd")
+
+var config := GamCodes.load_key_type("gift_cards")
+var result := GamCodes.redeem(config, "ABCD-EFGH")
+if result.ok:
+    apply_gift(result.gift)
+    GamCodes.consume(result)    # one redeem per serial on this install
+```
+
+`redeem_license_file(config, path)` handles `rsa_file` documents, and
+`build_redeem_ui(config, on_result)` returns a ready-made panel with a code
+field and a license file picker. The script is standalone apart from
+Godot's `Crypto`. [Redeemable codes](codes.md) has the generator side.

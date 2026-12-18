@@ -22,15 +22,17 @@ The cookie/bearer value is `sha256("gam-session|<user>|<password>")`. The
 raw password never sits in browser storage, and a password change or rename
 invalidates that account's live sessions (other accounts keep theirs).
 
-**Permissions.** Every signed-in account may read, with two GET exceptions: the
-account list `GET /api/users` (admin-only) and the completion report
-`GET /api/reports/completion` (`report.view`). Each mutating
+**Permissions.** Every signed-in account may read, with a few GET exceptions:
+the account list `GET /api/users` (admin-only), the completion report
+`GET /api/reports/completion` (`report.view`), the Keys & codes screen and its reads
+(`codes.view`), and raw code secrets (`codes.secrets`). Each mutating
 route demands a key from one registry: `library.write/delete`,
 `files.write/delete`, `caps.write/delete`, `vocab.write/delete`,
 `review.approve`, `report.view`, `run.godot`, `run.python`, `export.run`,
 `export.prune`, `settings.write`,
 `admin.rebuild`, `admin.backup` (the db-dump export option), `users.manage`,
-plus `*` = all. Unmapped future routes default to `*` (fail closed).
+`codes.write/generate/delete`, plus `*` = all. Unmapped future routes
+default to `*` (fail closed).
 Denials: `403 {"detail": {"message": "Insufficient permissions.",
 "permission": "<key>"}}` (any-of routes list `"a | b"`). The MCP endpoint
 wraps these same routes, so a tool call on a limited account reports the
@@ -61,8 +63,8 @@ served without auth, and no data flows through them. Network posture: LAN only
   `{"ids": [ordered uuids]}` and renumber by `(i+1)*1000`.
 - Autosave pattern: single-field PATCH on blur. Mutated images are
   cache-busted as `/api/files/{id}/raw?t=<updated_at|sha256>`.
-- DELETE with a JSON body: browsers/fetch are fine. Note that httpx's
-  `.delete()` takes no json, so use `.request("DELETE", url, json=...)`.
+- DELETE with a JSON body: browsers/fetch are fine. httpx's `.delete()`
+  takes no json, so use `.request("DELETE", url, json=...)`.
 
 ## Endpoints
 
@@ -89,9 +91,9 @@ served without auth, and no data flows through them. Network posture: LAN only
 | GET | `/api/tabs` | full tree: tabs with nested `subtabs[]` (id, name, kind, display, sort_order, asset_count) |
 | POST | `/api/tabs` | `{name, kind}`. Kind only prefills subtabs. `entry_fields` here → 409. Makes NO subtab and NO folders |
 | PATCH | `/api/tabs/{id}` | `{name?, kind?, notes?}`. Renaming moves `library/<tab>/` in the same transaction |
-| DELETE | `/api/tabs/{id}` | needs ZERO subtabs (else 409). No confirm body: empty tabs delete outright. A stray JSON body is ignored |
+| DELETE | `/api/tabs/{id}` | needs ZERO subtabs (else 409). No confirm body: empty tabs delete outright. A stray JSON body is ignored - except when a spawn pool entry targets the tab: then 409 `needs_confirmation` and the retry needs `{"confirm": "<tab name>"}` (a wrong name is 422) |
 | POST | `/api/tabs/reorder` | `{"ids": [...]}` |
-| GET | `/api/counts` | per-subtab + global `{total, with_final, done, done_px, total_px}` (pixel-weighted meters. `done` = assets whose done checkbox is on, used by the tab buttons' `x/y (n%)` label) |
+| GET | `/api/counts` | per-subtab + global `{total, with_final, done, done_px, total_px}` (pixel-weighted meters, `done` = assets whose done checkbox is on, used by the tab buttons' `x/y (n%)` label) |
 
 ### Subtabs
 
@@ -99,7 +101,7 @@ served without auth, and no data flows through them. Network posture: LAN only
 |---|---|---|
 | POST | `/api/tabs/{id}/subtabs` | `{name, kind?, entry_fields?, template_id?}`. Creates the library folder tree and the owned entries type when kind=blank (image/text get an owned fields type only when `entry_fields` is supplied). Bad `kind` or template → 409 |
 | PATCH | `/api/subtabs/{id}` | `{name?, kind?, display?, config?, entry_fields?}`. `entry_fields` creates/updates the owned type and backfills singleton instances (non-fitting payloads are reported, never rewritten) |
-| DELETE | `/api/subtabs/{id}?mode=delete\|reassign&target=<subtab_id>` | content-bearing subtabs: first call returns 409 `needs_confirmation` (its detail carries `confirm_value` = the subtab name), the second needs body `{"confirm": "<exact subtab name>"}`. Empty confirm re-409s, a wrong name is 422. Reassign moves assets but still purges owned entries |
+| DELETE | `/api/subtabs/{id}?mode=delete\|reassign&target=<subtab_id>` | content-bearing subtabs: first call returns 409 `needs_confirmation` (its detail carries `confirm_value` = the subtab name), the second needs body `{"confirm": "<exact subtab name>"}`. Empty confirm re-409s, a wrong name is 422. Reassign moves assets but still purges owned entries. A spawn pool entry targeting the subtab joins the same popup and is dropped on confirmation |
 
 (There is no separate subtab reorder endpoint. Subtabs order by
 `sort_order` assigned at creation.)
@@ -112,7 +114,7 @@ served without auth, and no data flows through them. Network posture: LAN only
 | GET | `/api/subtabs/{id}/manifest` | the subtab's library mirror as the DB sees it now ([On-disk layout](storage.md)) |
 | POST | `/api/subtabs/{id}/assets` | `{name, description?}` |
 | PATCH | `/api/assets/{id}` | `{name?, description?, done?, target_w?, target_h?}`. Renaming moves files |
-| DELETE | `/api/assets/{id}` | rows cascade, paths → `library/.deleted/` |
+| DELETE | `/api/assets/{id}` | rows cascade, paths → `library/.deleted/`. When a spawn pool entry targets the asset: 409 `needs_confirmation` listing the plans, retry with `{"confirm": "<asset name>"}` (wrong name 422) drops the entries and deletes |
 | POST | `/api/assets/move` | `{asset_id, target_subtab_id}`. The name is re-validated in the destination, and files move |
 | POST | `/api/subtabs/{id}/assets/reorder` | `{"ids": [...]}` |
 
@@ -126,8 +128,8 @@ served without auth, and no data flows through them. Network posture: LAN only
 | GET | `/api/assets/{id}` | one asset with its `files` + `caps` (ids included) |
 | GET | `/api/objects` | search for obj_ref pickers: `?q=<name>&limit=<n>` (1-200) returns tabs, then subtabs, then assets whose name matches, each as `{id, kind: tab\|subtab\|asset, ref: "Tab[/Sub[/asset]]", tab, subtab?, asset?, label}` |
 | GET | `/api/objects/{id}` | resolve one `{"obj_id": uuid}` to that same locator (with `tab_id`/`subtab_id` so the UI cascade can re-expand), 409 if no table has the id (a deleted target) |
-| GET | `/api/links` | cross-object obj_ref relationship map. Filters: `asset_id` (either side), `source_asset_id`, `target_id`, `tab_id` (either side), `source_tab_id`, `target_tab_id`, `source_type_key`, `source_type_name`, `segment_kind` (`effect`, `requirement`, ... or `field` for custom obj_ref fields), `target_kind`, `dangling`, `limit` (1-2000). Returns `{links:[...]}` with source asset/type/value, target object (or `dangling: true`), `target_ref`, and edge provenance (`field_key`, `field_path`, `segment_kind`). Backed by the `object_links` DB view |
-| GET | `/api/remote/status` | tailscale sidecar enrollment view for the Settings wizard: `{state: off \| gated \| waiting \| needs-login \| enrolled \| error, url, login_url, hostname, version, age_s, detail, reason, gate: {password, toggle}}`. Built from the sidecar's mirrored files, keys never surface. Needs `users.manage` (the enrollment link is an admin act,) |
+| GET | `/api/links` | cross-object obj_ref relationship map. Filters: `asset_id` (either side), `source_asset_id`, `target_id`, `tab_id` (either side), `source_tab_id`, `target_tab_id`, `source_type_key`, `source_type_name`, `segment_kind` (`effect`, `requirement`, and so on, or `field` for custom obj_ref fields), `target_kind`, `dangling`, `limit` (1-2000). Returns `{links:[...]}` with source asset/type/value, target object (or `dangling: true`), `target_ref`, and edge provenance (`field_key`, `field_path`, `segment_kind`). Backed by the `object_links` DB view |
+| GET | `/api/remote/status` | tailscale sidecar enrollment view for the Settings wizard: `{state: off \| gated \| waiting \| needs-login \| enrolled \| error, url, login_url, hostname, version, age_s, detail, reason, gate: {password, toggle}}`. Built from the sidecar's mirrored files, keys never surface. Needs `users.manage` (the enrollment link is an admin act) |
 | GET | `/api/remote/banner` | the narrow tunnel flag every signed-in account may read: `{active, hostname, url}` only, never the login URL. Drives the full-width banner in the shell |
 | GET | `/api/remote/enabled` | the remote-enrollment toggle (`{enabled}`), default off |
 | POST | `/api/remote/enabled` | flip the toggle, body `{"enabled": bool}`, `users.manage`. The resident sidecar reacts within ~5 s, no restart |
@@ -139,12 +141,19 @@ served without auth, and no data flows through them. Network posture: LAN only
 | POST | `/api/files/{id}/transform` | `{op: rot90\|rot180\|rot270\|mirrorH\|mirrorV\|reset}` (reset = re-derive from original) |
 | POST | `/api/files/{id}/adopt` | preview → final: the same replacement (replaced pair archived as `<name>-vN.*`), returns `archived_previous_to` |
 | POST | `/api/files/{id}/add_image` | preview → a NEW `reference` image in the asset list (`refs/<asset>/<nn>-*.png`). The final is untouched, re-adding accumulates slots |
-| DELETE | `/api/files/{id}` | unlinks archive too (both go to `.deleted/`. For a final, its `-vN` trail is trashed with it) |
+| DELETE | `/api/files/{id}` | unlinks archive too (both go to `.deleted/`, and for a final its `-vN` trail is trashed with it) |
 | GET | `/api/files/{id}/raw` | streams bytes, the frontend appends a `?t=` cache-buster |
 | GET | `/api/files/{id}/versions` | the slot's replacement trail `{n, label, path, original_path, source_path, bytes, mtime}` (disk scan, no DB rows, 409 on non-final rows) |
-| GET | `/api/files/{id}/versions/{label}/raw` | stream one archived version (`label` = `v1`, `v2`, ..., 422 on bad shape, 409 unknown) |
+| GET | `/api/files/{id}/versions/{label}/raw` | stream one archived version (`label` = `v1`, `v2`, and so on, 422 on bad shape, 409 unknown) |
 | GET | `/api/files/{id}/versions/{label}/source` | the editable source paired with that version (JSON), 409 when none |
-| POST | `/api/files/{id}/versions/{label}/restore` | make vN current again: today's content (and source) is archived as the next `-vN`, the archive is copied back (nothing is moved or destroyed), and the version's source becomes canonical again |
+| POST | `/api/files/{id}/versions/{label}/restore` | make vN current again: the current content (and source) is archived as the next `-vN`, the archive is copied back (nothing is moved or destroyed), and the version's source becomes canonical again |
+
+### Search
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/search/fields` | the searchable-field catalog driving the UI's target and + filter selects: `[{key, label, group, default, applies_to}]`. `key` is the stable dotted contract (`asset.description`, `capability.payload`, ...), `default` = covered by the plain q box, `applies_to` = the result kinds a filter on it narrows |
+| GET | `/api/search` | global search: `?q=<text>&target=<level>&f=<field>:<value>&f=...&limit=<n>` (limit 1-100, default 20). q matches names, labels, paths, descriptions and notes case-insensitively; `*` is a wildcard (`idon*.png`; `%` and `_` stay literal). `f` rows AND together and narrow to the kinds the field applies to (at most 8), any catalog field works including capability payload JSON. `target` scopes q to one level: `everything` (default) or `tab`, `subtab`, `asset`, `file`, `capability`, `capability_type`, `template`, `vocab`, `floorplan_object_type`, `floorplan_palette`, `portal`; child levels return the owning asset. Rows: `{kind, id, label, path, tab_id?, subtab_id?, asset_id?, vocab?}` |
 
 ### Capabilities
 
@@ -173,17 +182,17 @@ served without auth, and no data flows through them. Network posture: LAN only
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/floorplan/object-types?category=&q=` | the global object library: `{id, category, name, color, symbol, auto_wall, default_edge_type_id, linked_asset?, is_builtin, sort_order}` (`linked_asset` nests `{id, name, subtab, tab}`) |
-| POST | `/api/floorplan/object-types` | `{category: cell\|edge\|overlay, name, color?, symbol?, auto_wall?, default_edge_type_id?, linked_asset_id?}`. An overlay needs a glyph. 409 on a duplicate name per category or a taken glyph |
-| PATCH | `/api/floorplan/object-types/{id}` | partial. `default_edge_type_id` / `linked_asset_id` accept null to clear. A rename or link edit re-syncs every affected subtab mirror. `mode: "split"` + `asset_id` forks a copy with the edits under a new unique key and repoints only that asset's cells/edges/placements (response carries `forked_from` + `replaced` counts). The editor asks propagate-vs-split whenever other floorplans use the type |
+| GET | `/api/floorplan/object-types?category=&q=` | the global object library: `{id, category, name, color, symbol, auto_wall, passable, blocks_movement, blocks_sight, is_door, default_edge_type_id, linked_asset?, is_builtin, sort_order}` (`linked_asset` nests `{id, name, subtab, tab}`) |
+| POST | `/api/floorplan/object-types` | `{category: cell\|edge\|overlay, name, color?, symbol?, auto_wall?, default_edge_type_id?, linked_asset_id?, passable?, blocks_movement?, blocks_sight?, is_door?}`. An overlay needs a glyph. Movement fields are per category: a cell type keeps `passable`, an edge type keeps the three blocking flags, an in-cell type keeps none (the rest are pinned to defaults, and the DB CHECK repeats the rule). 409 on a duplicate name per category or a taken glyph |
+| PATCH | `/api/floorplan/object-types/{id}` | partial. `default_edge_type_id` / `linked_asset_id` accept null to clear. Movement fields follow the same category pinning. A rename or link edit re-syncs every affected subtab mirror. `mode: "split"` + `asset_id` forks a copy with the edits under a new unique key and repoints only that asset's cells/edges/placements (response carries `forked_from` + `replaced` counts). The editor asks propagate-vs-split whenever other floorplans use the type |
 | DELETE | `/api/floorplan/object-types/{id}` | 409 naming the floorplans whose content uses it |
 | GET | `/api/floorplan/palettes` | named groupings with their member types (a saved selection, never an owner) |
 | POST | `/api/floorplan/palettes` | `{name, description?, type_ids?}` |
 | PATCH | `/api/floorplan/palettes/{id}` | `{name?, description?}` |
 | PUT | `/api/floorplan/palettes/{id}/types` | `{type_ids}` full replacement |
 | DELETE | `/api/floorplan/palettes/{id}` | grouping only: member rows cascade, the object types stay |
-| GET | `/api/assets/{id}/floorplan` | aggregate `{revision, width, height, default_edge_type_id, max_dim, types[], cells[[x,y,type]], edges[[x1,y1,x2,y2,type]], placements[], portals[]}` (portals carry their 1:1 partner and shared colour) |
-| PUT | `/api/assets/{id}/floorplan` | the same aggregate with the read `revision` (portals are upserted by id, never replaced). 409 on a stale revision. 422 for out-of-bounds content, non-adjacent edges, a type outside the plan's selection, a fifth in-cell object on one cell, a duplicate portal name or cell, or a dimension over the Settings cap |
+| GET | `/api/assets/{id}/floorplan` | aggregate `{revision, width, height, default_edge_type_id, max_dim, types[], cells[[x,y,type]], edges[[x1,y1,x2,y2,type]], placements[], portals[], spawns[]}`. Portals carry their 1:1 partner and shared colour. Spawns carry `{id, tag, x, y, trigger:{kind,key}, count, max_active, cooldown, mechanism, entries[{target:{kind,id,tab,subtab?,asset?}, weight}]}` |
+| PUT | `/api/assets/{id}/floorplan` | the same aggregate with the read `revision` (portals and spawns are upserted by id, pool entries are replaced). A pre-033 body with `spawn_x` / `spawn_y` maps to the `player` spawn. 409 on a stale revision. 422 for out-of-bounds content, non-adjacent edges, a type outside the plan's selection, a fifth in-cell object on one cell, a duplicate portal name or cell, a spawn outside the plan, a duplicate spawn tag, a bad pool weight or target, a mechanism that fails the Event schema (including an unregistered `game_var`), or a dimension over the Settings cap |
 | GET | `/api/floorplan/portals?q=&unlinked=&exclude_id=&limit=` | every portal in the library with its plan path and link state (the partner picker) |
 | POST | `/api/floorplan/portals/{id}/link` | `{target_id, color?}` pairs two portals 1:1 across plans. 409 while either end is already linked |
 | PATCH | `/api/floorplan/portals/{id}/link` | `{color}`. The pair colour is one row, so both ends change |
@@ -194,6 +203,43 @@ served without auth, and no data flows through them. Network posture: LAN only
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/reports/completion` | completion aggregates over the three review layers. Query: `group_by` (`tab,subtab,type,person`, default `tab,subtab,type`), `measure` (`asset,file,capability`, all by default), `tab_id`, `subtab_id`, `kind`, `type_id`, `role`, `person`, `since`, `until` (`YYYY-MM-DD`), `backfill` (`include`/`exclude`/`only`), `bucket` (`day`/`week`/`month`), `limit` (default 500, max 2000). Rows are the dimensions + `measure` + `total`/`done`/`pct`, and with a date range also `gained`/`lost`/`net`/`rate`. A range adds `series` (bucketed net + cumulative) and `as_of` (latest decision per entity up to the end date). Needs `report.view`, and only tabs the account can view are counted |
+
+### Codes
+
+Key types own gifts, secret blocks and the issuance ledger (manual:
+[Redeemable codes](codes.md)). Reads need `codes.view`, and raw secret
+reads need `codes.secrets`.
+
+The tiers are honest. `symmetric` and `toy_ecc` are friction against
+cheating, since the first ships its shared secret and the second a public
+point over a deliberately small curve. `rsa_file` is the only tier that
+keeps a private key in GAM.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/codes/key-types` | families with `gifts`/`secrets`/`issues` counts |
+| POST | `/api/codes/key-types` | `{name, scheme, default_valid_days?, epoch?, note?}`. `scheme`: `symmetric` (8-char typed codes, HMAC secret ships), `toy_ecc` (36-char pasted codes, public point ships) or `rsa_file` (signed JSON license files). 409 on a duplicate name |
+| GET | `/api/codes/key-types/{id}` | `{key_type, gifts, secrets (metadata only), stats}` |
+| PATCH | `/api/codes/key-types/{id}` | `{name?, default_valid_days?, note?}`. Scheme and epoch are fixed after creation |
+| DELETE | `/api/codes/key-types/{id}` | needs `{"confirm": "<exact name>"}`: first call 409 with the reason, a wrong name 422, the exact name deletes gifts, secrets and codes with it |
+| POST | `/api/codes/key-types/{id}/gifts` | `{label, kind?, value?}`. The index is allocated from the key type's counter and never reused |
+| PATCH | `/api/codes/gifts/{id}` | `{label?, kind?, value?, retired?}`. Retire instead of deleting once codes point at it |
+| DELETE | `/api/codes/gifts/{id}` | 409 while codes reference it |
+| GET | `/api/codes/key-types/{id}/secrets` | metadata: fingerprint, public key, active flag, default marker, note, signed-code count. Never the material |
+| POST | `/api/codes/key-types/{id}/secrets` | `{blocks, note?}`: hex lines (`note: hex` allowed), PEM private keys (rsa_file) or a JSON backup. Duplicates are skipped, not errors. 422 on unparseable blocks |
+| POST | `/api/codes/key-types/{id}/secrets/generate` | `{count?, note?}` fresh material matching the scheme (needs `codes.generate`) |
+| PATCH | `/api/codes/secrets/{id}` | `{note?, active?, is_default?}`. Setting `is_default` moves the marker off the previous default |
+| DELETE | `/api/codes/secrets/{id}` | 409 while codes were signed by it; deactivate instead |
+| GET | `/api/codes/secrets/{id}/material` | `{material, public_key, fingerprint}` (needs `codes.secrets`) |
+| GET | `/api/codes/key-types/{id}/secrets/export` | re-importable backup of every secret with material, note and the default marker (needs `codes.secrets`) |
+| POST | `/api/codes/key-types/{id}/issue` | `{gift_id, count?, valid_days?, expires_on?, note?, secret_id?, claims?}` → `{batch_id, codes[]}`. `expires_on` wins over `valid_days`, which wins over the key type default. `claims` is extra data inside rsa_file license payloads. `secret_id` defaults to the key type's default block. 409 without an active secret |
+| POST | `/api/codes/key-types/{id}/verify` | `{code}` → `{ok, scheme, gift_index, gift_label, expires_on, serial, secret_id, issued, expired, reason}` |
+| POST | `/api/codes/key-types/{id}/import` | `{text, gift_id?, expires_on?, valid_days?, note?}`. Plain code lines or CSV (`serial,code,gift,issued_at,expires_at,note,burned`), duplicates skipped, returns `{imported, skipped, errors[]}` |
+| GET | `/api/codes/issues?key_type_id=&gift_id=&burned=&imported=&q=&limit=` | the ledger |
+| GET | `/api/codes/key-types/{id}/issues.csv` | the ledger as CSV (re-importable) |
+| PATCH | `/api/codes/issues/{id}` | `{burned?, note?}` (burn is bookkeeping; the game cannot see it) |
+| DELETE | `/api/codes/issues/{id}` | removes the ledger row; the code keeps working in the game |
+| DELETE | `/api/codes/batches/{id}` | removes every code of one generation batch |
 
 ### Settings & bulk
 
@@ -236,7 +282,7 @@ served without auth, and no data flows through them. Network posture: LAN only
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/api/admin/godot-canary` | M0 debug render proving headless Godot works in-container (`admin.rebuild`,) |
+| POST | `/api/admin/godot-canary` | M0 debug render proving headless Godot works in-container (`admin.rebuild`) |
 | GET | `/api/admin/integrity` | read-only two-way DB ↔ `library/` audit (dead links, strays, path drift, size/sha, mirror missing/invalid/stale, dangling `file_ref` and `obj_ref` targets). `?deep=1` hashes every file |
 | POST | `/api/admin/manifests/sync-all` | re-write every subtab mirror from the DB (adopts pre-M6 libraries) → `{subtabs, synced, failed}`, needs `admin.rebuild` |
 | POST | `/api/admin/rebuild` | `{confirm: "REBUILD", purge_orphans?}` → 202 `rebuild` job. DB ← library adoption from the mirrors, offenders quarantined to `library/_invalid/`, report in `jobs.result` ([On-disk layout](storage.md)). Needs `admin.rebuild` |

@@ -1,8 +1,7 @@
 # On-disk layout
 
 Two bind folders hold all durable data. Both stay readable without the
-database, which is the point: the DB is an index, the filesystem is the
-archive.
+database: the DB is an index, the filesystem is the archive.
 
 ```
 gam/                      # the project folder (git clone)
@@ -51,11 +50,12 @@ gam/                      # the project folder (git clone)
   working copy lands in `finals/` and is always PNG.
 - **Replacements are versioned, never destructive.** Re-uploading a
   final (or adopting a preview) renames the slot's current working copy and
-  original to `<name>-v1.<ext>`, then `-v2`, ... beside the canonical files.
+  original to `<name>-v1.<ext>`, then `-v2`, and so on beside the canonical
+  files.
   The DB, manifests, exports and refs only ever reference the versionless
   name. The `-vN` trail is on-disk history. Renaming the asset moves the
   trail. Deleting the file row trashes it with the slot. The asset row's
-  version strip shows it and can restore any version back.
+  version strip shows it and can restore any version.
 - **Editable sources version with their final.** An asset's Piskel source
   (`sources/<name>.piskel`, tracked by `assets.source_path`) renames to
   `<name>-vN.piskel` with the same N as the final pair it was exported
@@ -63,8 +63,8 @@ gam/                      # the project folder (git clone)
   source back without erasing the current one (that one is versioned
   first). A source never sits in `finals/` or `originals/`: it is not an
   image artifact.
-- **Previews are disposable.** Runner jobs write `previews/`. They are
-  regenerated freely and only "adopt as final" copies one into `finals/`
+- **Previews are disposable.** Runner jobs write `previews/`, which are
+  regenerated freely. Only "adopt as final" copies one into `finals/`
   (the existing final + original pair is version-archived).
 - **Nothing vanishes.** Deleted asset/subtab/tab paths move to
   `library/.deleted/<label>-<timestamp>/`. Names can't start with `.` by
@@ -73,9 +73,9 @@ gam/                      # the project folder (git clone)
 
 ## Tabs create nothing on disk
 
-Since the increment, creating a tab makes no subtab and no folders.
-`library/<tab>/<subtab>/...` appears when the subtab is created. This
-also means a half-entered tab name never leaves an empty directory behind.
+Creating a tab makes no subtab and no folders.
+`library/<tab>/<subtab>/...` appears when the subtab is created. A
+cancelled tab creation leaves no empty directory behind.
 
 ## `output/` (the export target)
 
@@ -85,8 +85,14 @@ output/
 ├── refs/<tab>/<subtab>/<name>/...      # optional (include_refs)
 ├── previews/<tab>/<subtab>/<name>/...  # optional (include_previews)
 ├── text/<tab>/<subtab>/<name>.json     # text bodies + entries + field payloads
-├── floorplans/<tab>/<subtab>/<name>.json  # cell maps (JSON always)
-├── floorplans/gam_floorplan.gd        # the ONE generic runtime importer
+├── floorplans/<tab>/<subtab>/<name>.json  # cell maps + movement + spawns (JSON always)
+├── floorplans/gam_floorplan.gd        # compat importer copy (one release)
+├── codes/<key_type>.json             # gift catalog + verification material
+├── godot/gam_animations.gd            # shipped loaders: animations -> SpriteFrames
+├── godot/gam_text.gd                  #                -> text records + locators
+├── godot/gam_events.gd                #                -> event flow helpers
+├── godot/gam_floorplan.gd             #                -> floorplan loader (movement, art)
+├── godot/gam_codes.gd                 #                -> code verifier + redeem UI
 ├── animations.json                     # approved strips + clips registry
 ├── db-dump.json                        # optional full relational dump
 ├── manifest.json                       # record of exactly what was written
@@ -99,15 +105,16 @@ The pipeline (preflight → staging → diff → atomic swap) is described in
 overwrite output files that were hand-edited since the last run, and
 replaced files move to `.archive/` instead of being deleted.
 
-## The recovery guarantee (implemented)
+## The recovery guarantee
 
 Every subtab folder carries a `manifest.json`: a complete mirror of its DB
 state (assets with descriptions/done/targets and sort order, file metadata
 with sizes and hashes, capability payloads, floorplan maps (dimensions,
-types by name, cells, edges, in-cell placements) and the definitions of
-any custom capability types in use). API writes are
-rewritten **atomically after every committed mutation** by the handler that
-made the change, so a successful request always means a fresh mirror.
+types by name, cells, edges, in-cell placements, portals, tagged spawns with
+their pools and Event mechanisms) and the definitions of
+any custom capability types in use). The mirror is rewritten
+**atomically after every committed mutation** by the handler that made the
+change, so a successful request always means a fresh mirror.
 
 Mirror rules:
 

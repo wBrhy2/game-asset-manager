@@ -32,13 +32,15 @@ GAM has TWO manifest files. Do not confuse them:
 ```
 
 `files[].kind`: `asset` (resized final), `reference`, `preview`, or
-`registry` (animations.json / text tree / floorplan tree + importer /
+`registry` (animations.json / text tree / floorplan tree /
 db-dump). `path` is relative to `output/`. The `tabs` block is the full
 scoped tree at run time.
 
 Sibling outputs: `assets/…png`, `text/<tab>/<sub>/<asset>.json`
 (description, done, capability payloads incl. `text_body`, entries,
-owned-field data), `floorplans/<tab>/<sub>/<asset>.json` plus
+owned-field data), `floorplans/<tab>/<sub>/<asset>.json`,
+`godot/gam_animations.gd` / `gam_text.gd` / `gam_events.gd` /
+`gam_floorplan.gd` (each toggleable), the compat
 `floorplans/gam_floorplan.gd`, `animations.json`, `db-dump.json` (when
 opted in).
 
@@ -56,18 +58,22 @@ Key properties:
 - `types[]` embeds every CUSTOM type used in the subtab (full
   field_schema/cardinality/runner/shows_on; `owned: true` marks the
   subtab's entry/fields type); built-ins are referenced, never embedded.
-- a floorplan asset also carries a `floorplan` object: dimensions, the
-  selected object types by name, cells, edges and in-cell placements, all
-  with name references and linked assets as `Tab/Sub/Asset` paths.
+- a floorplan asset also carries a `floorplan` object with dimensions, the
+  selected object types by name (and their movement flags), cells, edges,
+  in-cell placements, portals and tagged spawns. A spawn carries its
+  trigger, envelope, pool targets as `obj_path` and the Event `mechanism`
+  with locators. Linked assets are `Tab/Sub/Asset` paths.
 
 ## 3. Consuming an export in Godot (worked loop)
 
-The Manual's JSON structures page (`frontend/wiki/json-outputs.md` §9)
-carries the canonical copy-paste scripts: `gam_animations.gd`
-(`GamAnimations.build_sprite_frames(key)` -> a `SpriteFrames` with one
-animation per clip plus `strip`, and `standby_texture(key)`), `gam_text.gd`
-(text-tree walk + one reading of the Event flow), and `gam_floorplan.gd`
-(§10: parse a plan, expand cells, per-cell overlay glyphs, optional node
+Every export ships the loader scripts under `godot/` (canonical sources:
+`app/gam/gam_*.gd`, the only version that exists):
+`gam_animations.gd` (`GamAnimations.build_sprite_frames(key)` -> a
+`SpriteFrames` with one animation per clip plus `strip`, and
+`standby_texture(key)`), `gam_text.gd` (text-tree walk, capability and
+locator reads), `gam_events.gd` (`GamEvents.walk` over flow segments,
+effect/gate/roll examples) and `gam_floorplan.gd` (parse a plan, expand
+cells, per-cell overlay glyphs, portals, movement helpers, default-art
 builder). They implement the §4/§20.7 contract and mirror the shipped
 canvas viewer.
 If you write your own loader instead, these are the traps:

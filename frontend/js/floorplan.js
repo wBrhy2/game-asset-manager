@@ -26,13 +26,18 @@ window.GAMFloorplan = (() => {
   let portals = [];         // {id|null, key, name, label, x, y, link}
   let newSeq = 0;           // local keys for portals not yet saved
   let portalPartners = [];  // unlinked portals elsewhere, for the link select
+  let spawns = [];          // {key, id|null, tag, x, y, trigger, entries, mechanism}
+  let spawnSeq = 0;         // local keys for spawns not yet saved
+  let triggerKinds = [];    // spawn_trigger vocab for the datalist
+  let eventSchema = null;   // the Event builtin's field_schema (cached)
   let dirty = false;
   let view = { cell: 24, ox: 30, oy: 30 };
   let drag = null;          // {kind, start, cur} | {kind:"pan", ...}
   let edgeAnchor = null;    // {x,y}
   let sel = {tool: "cell", cellType: null, edgeType: null, edgeMode: "add",
              overlayType: null, overlayMode: "add", shape: "single",
-             portalId: null, portalMode: "add"};
+             portalId: null, portalMode: "add", spawnKey: null,
+             moveOverlay: false};
 
   const MAX_OVERLAYS = 4;
   const $o = sel => ov && ov.querySelector(sel);
@@ -56,15 +61,21 @@ window.GAMFloorplan = (() => {
       [`${x1},${y1},${x2},${y2}`, t]));
     placements = (plan.placements || []).map(p => ({...p}));
     portals = (plan.portals || []).map(p => ({...p, link: p.link ? {...p.link} : null}));
+    spawns = (plan.spawns || []).map(spawnFromApi);
     dirty = false;
     drag = null; edgeAnchor = null;
     sel = {tool: "cell", cellType: types.find(t => t.category === "cell")?.id || null,
            edgeType: types.find(t => t.category === "edge")?.id || null,
            edgeMode: "add", overlayType: types.find(t => t.category === "overlay")?.id || null,
            overlayMode: "add", shape: "single",
-           portalId: portals[0]?.id || null, portalMode: "add"};
+           portalId: portals[0]?.id || null, portalMode: "add",
+           spawnKey: spawns[0]?.key || null,
+           moveOverlay: false};
     await refreshLibraries();
     await loadPortalPartners();
+    triggerKinds = window.GAMForms
+      ? await window.GAMForms.getVocab("spawn_trigger").catch(() => []) : [];
+    await loadEventSchema();
     build();
     fitView();
     renderSidebar();
@@ -99,6 +110,125 @@ window.GAMFloorplan = (() => {
 
   function currentPortal() {
     return portals.find(p => (p.id || p.key) === sel.portalId) || null;
+  }
+
+  /* ------------------------------------------------------------- spawns */
+  function spawnFromApi(s) {
+    return {...s, key: s.id || `new-${++spawnSeq}`,
+            trigger: {...(s.trigger || {kind: "on_load", key: ""})},
+            mechanism: (s.mechanism && typeof s.mechanism === "object")
+              ? s.mechanism : {segments: []},
+            entries: (s.entries || []).map(e => ({...e}))};
+  }
+
+  function currentSpawn() {
+    return spawns.find(s => s.key === sel.spawnKey) || null;
+  }
+
+  function nextSpawnTag() {
+    const used = new Set(spawns.map(s => (s.tag || "").toLowerCase()));
+    let n = 1;
+    while (used.has(`spawn-${n}`)) n++;
+    return `spawn-${n}`;
+  }
+
+  async function loadEventSchema() {
+    if (eventSchema) return;
+    const list = await api("/api/capability-types?include_owned=true").catch(() => []);
+    eventSchema = list.find(t => t.builtin_key === "event")?.field_schema || null;
+  }
+
+  const assetsCache = new Map();   // subtab id -> [{id,name}] | null (loading)
+  function assetsOf(subId) {
+    if (!subId) return [];
+    if (assetsCache.has(subId)) return assetsCache.get(subId) || [];
+    assetsCache.set(subId, null);
+    api(`/api/subtabs/${subId}/assets`).then(rows => {
+      assetsCache.set(subId, rows);
+      if (ov) renderSidebar();
+    }).catch(() => assetsCache.set(subId, []));
+    return [];
+  }
+
+  function entryTarget(e) {
+    const t = e.target || {};
+    return {tab: t.tab_id || "", subtab: t.subtab_id || "",
+            asset: t.kind === "asset" ? t.id : ""};
+  }
+
+  function entryPct(sp, e) {
+    const total = sp.entries.reduce((n, x) => n + (parseInt(x.weight, 10) || 0), 0);
+    if (!total) return "0%";
+    const pct = (parseInt(e.weight, 10) || 0) / total * 100;
+    return `${pct >= 10 ? Math.round(pct) : pct.toFixed(1)}%`;
+  }
+
+  function entryRow(sp, e, i) {
+    const p = entryTarget(e);
+    const tab = S.tabs.find(t => t.id === p.tab);
+    const subs = tab?.subtabs || [];
+    const assets = assetsOf(p.subtab);
+    return `<div class="fp-entry" data-i="${i}">
+      <select class="fp-e-tab"><option value="">- tab -</option>
+        ${S.tabs.map(t => `<option value="${t.id}" ${p.tab === t.id ? "selected" : ""}>${esc(t.name)}</option>`).join("")}
+      </select>
+      <select class="fp-e-sub" ${tab ? "" : "disabled"}>
+        <option value="">whole tab</option>
+        ${subs.map(s => `<option value="${s.id}" ${p.subtab === s.id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}
+      </select>
+      <select class="fp-e-asset" ${p.subtab ? "" : "disabled"}>
+        <option value="">whole subtab</option>
+        ${assets.map(a => `<option value="${a.id}" ${p.asset === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}
+      </select>
+      <input type="number" class="fp-e-weight" min="1" value="${e.weight ?? 100}" title="weight">
+      <span class="fp-e-pct dim" title="share of the pool">${entryPct(sp, e)}</span>
+      <button class="ghost danger fp-e-del" title="remove entry">✕</button>
+    </div>`;
+  }
+
+  function spawnSection() {
+    const cur = currentSpawn();
+    return `<section class="fp-sec">
+      <div class="fp-sec-head"><b>Spawn points</b></div>
+      <div class="fp-tools">
+        <button class="fp-tool ${sel.tool === "spawn" ? "active" : ""}" data-tool="spawn">spawn</button>
+        <select class="fp-spawn-sel"><option value="">- spawn -</option>
+          ${spawns.map(s => `<option value="${escAttr(s.key)}" ${sel.spawnKey === s.key ? "selected" : ""}>${esc(s.tag)} (${s.entries.length})</option>`).join("")}
+        </select>
+        <button class="ghost fp-spawn-del" ${cur ? "" : "disabled"} title="delete this spawn">✕</button>
+      </div>
+      ${cur ? `<div class="fp-spawn-fields">
+        <div class="fp-tools">
+          <label>tag <input class="fp-spawn-tag" maxlength="64" value="${escAttr(cur.tag)}" title="the plan-local state variable key"></label>
+          <label>trigger <input class="fp-spawn-trigger" list="fp-trigger-kinds" value="${escAttr(cur.trigger.kind || "")}" placeholder="on_load"></label>
+          <datalist id="fp-trigger-kinds">${triggerKinds.map(k => `<option value="${escAttr(k)}">`).join("")}</datalist>
+          <label>key <input class="fp-spawn-key" value="${escAttr(cur.trigger.key || "")}" placeholder="var / seconds / event"></label>
+        </div>
+        <div class="fp-tools">
+          <label>count <input type="number" min="1" class="fp-spawn-count" value="${cur.count}"></label>
+          <label>max active <input type="number" min="0" class="fp-spawn-max" value="${cur.max_active}"></label>
+          <label>cooldown s <input type="number" min="0" class="fp-spawn-cd" value="${cur.cooldown}"></label>
+        </div>
+        <div class="fp-sec-head"><b>Pool</b><button class="ghost fp-entry-add" title="add a pool entry">+</button></div>
+        ${cur.entries.map((e, i) => entryRow(cur, e, i)).join("") ||
+          `<span class="dim">no targets - one entry at 100% is a fixed sprite</span>`}
+        <div class="fp-spawn-mech"></div>
+      </div>` : `<div class="dim">no spawn yet - pick the spawn tool and click a cell</div>`}
+    </section>`;
+  }
+
+  let mechSeq = 0;
+  async function fillMechanism(sp) {
+    const slot = $o(".fp-spawn-mech");
+    if (!slot || !eventSchema || !window.GAMForms) return;
+    const seq = ++mechSeq;
+    const ctx = {vocabExtras: {game_var: spawns.map(s => (s.tag || "").trim())
+      .filter(Boolean)}};
+    const grid = await window.GAMForms.buildForm(
+      eventSchema, sp.mechanism,
+      patch => { sp.mechanism = patch; markDirty(); }, ctx);
+    if (seq !== mechSeq || !slot.isConnected) return;
+    slot.replaceChildren(grid);
   }
 
   function build() {
@@ -226,6 +356,24 @@ window.GAMFloorplan = (() => {
     const cs = view.cell;
     const px = x => view.ox + x * cs;
     const py = y => view.oy + y * cs;
+    const strokeEdge = (x1, y1, x2, y2, lw, style, dash = []) => {
+      ctx.strokeStyle = style;
+      ctx.lineWidth = lw;
+      ctx.lineCap = "round";
+      ctx.setLineDash(dash);
+      ctx.beginPath();
+      if (y1 === y2) {   // horizontal neighbours: vertical border at max x
+        const bx = Math.max(x1, x2);
+        ctx.moveTo(px(bx), py(y1) + lw / 2);
+        ctx.lineTo(px(bx), py(y1 + 1) - lw / 2);
+      } else {          // vertical neighbours: horizontal border at max y
+        const by = Math.max(y1, y2);
+        ctx.moveTo(px(x1) + lw / 2, py(by));
+        ctx.lineTo(px(x1 + 1) - lw / 2, py(by));
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    };
     // plan bounds
     ctx.fillStyle = "#14161a";
     ctx.fillRect(px(0), py(0), plan.width * cs, plan.height * cs);
@@ -235,6 +383,16 @@ window.GAMFloorplan = (() => {
       const t = typeById(tid);
       ctx.fillStyle = t ? t.color : "#666";
       ctx.fillRect(px(x), py(y), cs, cs);
+    }
+    // movement overlay: blocked cells tint, read-only from the type flags
+    if (sel.moveOverlay) {
+      for (const [k, tid] of cellMap) {
+        const t = typeById(tid);
+        if (!t || t.passable !== false) continue;
+        const [x, y] = k.split(",").map(Number);
+        ctx.fillStyle = "rgba(255,68,68,0.4)";
+        ctx.fillRect(px(x), py(y), cs, cs);
+      }
     }
     // grid
     if (cs >= 8) {
@@ -258,20 +416,17 @@ window.GAMFloorplan = (() => {
     for (const [k, tid] of edgeMap) {
       const [x1, y1, x2, y2] = k.split(",").map(Number);
       const t = typeById(tid);
-      ctx.strokeStyle = t ? t.color : "#aaa";
-      ctx.lineWidth = lw;
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      if (y1 === y2) {   // horizontal neighbours: vertical border at max x
-        const bx = Math.max(x1, x2);
-        ctx.moveTo(px(bx), py(y1) + lw / 2);
-        ctx.lineTo(px(bx), py(y1 + 1) - lw / 2);
-      } else {          // vertical neighbours: horizontal border at max y
-        const by = Math.max(y1, y2);
-        ctx.moveTo(px(x1) + lw / 2, py(by));
-        ctx.lineTo(px(x1 + 1) - lw / 2, py(by));
+      strokeEdge(x1, y1, x2, y2, lw, t ? t.color : "#aaa");
+    }
+    if (sel.moveOverlay) {
+      for (const [k, tid] of edgeMap) {
+        const t = typeById(tid);
+        if (!t || (!t.blocks_movement && !t.is_door)) continue;
+        const [x1, y1, x2, y2] = k.split(",").map(Number);
+        strokeEdge(x1, y1, x2, y2, Math.max(2, cs * 0.12),
+                   t.is_door ? "#4dd0e1" : "#ff4444",
+                   t.is_door ? [4, 3] : []);
       }
-      ctx.stroke();
     }
     // overlays: per-cell glyph stacks, slots derived from the count
     const byCell = new Map();
@@ -333,6 +488,38 @@ window.GAMFloorplan = (() => {
         ctx.fillText(text, cx, cy - rad - 1);
       }
     }
+    // spawn points: ring + tag, always visible so they cannot be lost.
+    // Several spawns on one cell stack as growing rings.
+    const perCell = new Map();
+    for (const sp of spawns) {
+      const k = `${sp.x},${sp.y}`;
+      const n = perCell.get(k) || 0;
+      perCell.set(k, n + 1);
+      const cx = px(sp.x) + cs / 2, cy = py(sp.y) + cs / 2;
+      const rad = Math.max(4, cs * 0.3) + n * Math.max(2, cs * 0.12);
+      const active = sp.key === sel.spawnKey;
+      ctx.strokeStyle = active ? "#fff" : "#7cfc5a";
+      ctx.lineWidth = Math.max(active ? 3 : 2, cs * (active ? 0.12 : 0.09));
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - rad, cy); ctx.lineTo(cx + rad, cy);
+      ctx.moveTo(cx, cy - rad); ctx.lineTo(cx, cy + rad);
+      ctx.stroke();
+      if (active && cs >= 12) {
+        ctx.font = `${Math.max(8, Math.floor(cs * 0.26))}px sans-serif`;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "bottom";
+        ctx.fillStyle = "#fff";
+        ctx.strokeStyle = "rgba(0,0,0,0.85)";
+        ctx.lineWidth = 2;
+        ctx.strokeText(sp.tag, cx + rad + 2, cy - rad);
+        ctx.fillText(sp.tag, cx + rad + 2, cy - rad);
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+      }
+    }
     // edge anchor + drag ghost
     if (edgeAnchor) {
       ctx.strokeStyle = "#fff";
@@ -354,7 +541,7 @@ window.GAMFloorplan = (() => {
     const st = $o(".fp-status");
     if (st) st.textContent =
       `${plan.width}x${plan.height} · ${cellMap.size} cells · ${edgeMap.size} edges · ` +
-      `${placements.length} in-cell · zoom ${Math.round(cs)}px`;
+      `${placements.length} in-cell · ${spawns.length} spawns · zoom ${Math.round(cs)}px`;
   }
 
   function slotPos(i, n) {
@@ -429,6 +616,24 @@ window.GAMFloorplan = (() => {
       if (!edgeAnchor) { edgeAnchor = c; draw(); return; }
       commitEdge(edgeAnchor, c);
       edgeAnchor = null;
+      draw();
+      return;
+    }
+    if (sel.tool === "spawn") {
+      if (c.x < 0 || c.y < 0 || c.x >= plan.width || c.y >= plan.height) return;
+      const hit = spawns.find(s => s.x === c.x && s.y === c.y);
+      if (hit) {
+        sel.spawnKey = hit.key;
+      } else {
+        const sp = {key: `new-${++spawnSeq}`, id: null, tag: nextSpawnTag(),
+                    x: c.x, y: c.y, trigger: {kind: "on_load", key: ""},
+                    count: 1, max_active: 0, cooldown: 0,
+                    mechanism: {segments: []}, entries: []};
+        spawns.push(sp);
+        sel.spawnKey = sp.key;
+      }
+      markDirty();
+      renderSidebar();
       draw();
       return;
     }
@@ -637,6 +842,12 @@ window.GAMFloorplan = (() => {
       </div>`;
     side.innerHTML = `
       <section class="fp-sec">
+        <div class="fp-sec-head"><b>Plan</b></div>
+        <div class="fp-tools">
+          <label class="dim"><input type="checkbox" class="fp-move-view" ${sel.moveOverlay ? "checked" : ""}> movement</label>
+        </div>
+      </section>
+      <section class="fp-sec">
         <div class="fp-sec-head"><b>Cells</b>
           <button class="ghost fp-new" data-cat="cell" data-perm="library.write">+</button></div>
         <div class="fp-tools">
@@ -697,6 +908,7 @@ window.GAMFloorplan = (() => {
             : (cur.id ? "not linked" : "save the plan to link this portal")}</div>
         </div>` : `<span class="dim">no portal yet - pick add and click a cell</span>`}
       </section>
+      ${spawnSection()}
       <section class="fp-sec">
         <div class="fp-sec-head"><b>Library</b></div>
         <div class="fp-tools">
@@ -728,6 +940,96 @@ window.GAMFloorplan = (() => {
       sel.tool = "overlay"; sel.overlayMode = b.dataset.over; renderSidebar(); draw();
     });
     $o(".fp-shape").onchange = e => { sel.shape = e.target.value; };
+    const curSpawn = currentSpawn();
+    const ssel = $o(".fp-spawn-sel");
+    if (ssel) ssel.onchange = () => {
+      sel.spawnKey = ssel.value || null;
+      renderSidebar(); draw();
+    };
+    $o(".fp-spawn-del").onclick = () => {
+      if (!curSpawn) return;
+      spawns = spawns.filter(s => s.key !== curSpawn.key);
+      sel.spawnKey = spawns[0]?.key || null;
+      markDirty(); renderSidebar(); draw();
+    };
+    if (curSpawn) {
+      $o(".fp-spawn-tag").oninput = e => {
+        curSpawn.tag = e.target.value; markDirty(); draw();
+      };
+      $o(".fp-spawn-trigger").oninput = e => {
+        curSpawn.trigger.kind = e.target.value; markDirty();
+      };
+      $o(".fp-spawn-key").oninput = e => {
+        curSpawn.trigger.key = e.target.value; markDirty();
+      };
+      $o(".fp-spawn-count").oninput = e => {
+        curSpawn.count = Math.max(1, parseInt(e.target.value, 10) || 1); markDirty();
+      };
+      $o(".fp-spawn-max").oninput = e => {
+        curSpawn.max_active = Math.max(0, parseInt(e.target.value, 10) || 0); markDirty();
+      };
+      $o(".fp-spawn-cd").oninput = e => {
+        curSpawn.cooldown = Math.max(0, parseInt(e.target.value, 10) || 0); markDirty();
+      };
+      $o(".fp-entry-add").onclick = () => {
+        const t = S.tabs[0];
+        curSpawn.entries.push({target: t ? {kind: "tab", id: t.id,
+          tab_id: t.id, tab: t.name} : null, weight: 100});
+        markDirty(); renderSidebar();
+      };
+      $oa(".fp-entry").forEach(rowEl => {
+        const i = parseInt(rowEl.dataset.i, 10);
+        const e = curSpawn.entries[i];
+        if (!e) return;
+        const tabSel = rowEl.querySelector(".fp-e-tab");
+        const subSel = rowEl.querySelector(".fp-e-sub");
+        const assetSel = rowEl.querySelector(".fp-e-asset");
+        const setTarget = (kind, id, extra = {}) => {
+          e.target = id ? {kind, id, ...extra} : null;
+          markDirty(); renderSidebar();
+        };
+        tabSel.onchange = () => {
+          const t = S.tabs.find(x => x.id === tabSel.value);
+          setTarget("tab", t?.id, t ? {tab_id: t.id, tab: t.name} : {});
+        };
+        subSel.onchange = () => {
+          const t = S.tabs.find(x => x.id === tabSel.value);
+          const s = t?.subtabs.find(x => x.id === subSel.value);
+          if (s) setTarget("subtab", s.id, {tab_id: t.id, subtab_id: s.id,
+                                           tab: t.name, subtab: s.name});
+          else if (t) setTarget("tab", t.id, {tab_id: t.id, tab: t.name});
+        };
+        assetSel.onchange = () => {
+          const t = S.tabs.find(x => x.id === tabSel.value);
+          const s = t?.subtabs.find(x => x.id === subSel.value);
+          const a = assetsOf(s?.id).find(x => x.id === assetSel.value);
+          if (a) setTarget("asset", a.id, {tab_id: t.id, subtab_id: s.id,
+                                          tab: t.name, subtab: s.name, asset: a.name});
+          else if (s) setTarget("subtab", s.id, {tab_id: t.id, subtab_id: s.id,
+                                                tab: t.name, subtab: s.name});
+          else if (t) setTarget("tab", t.id, {tab_id: t.id, tab: t.name});
+        };
+        const w = rowEl.querySelector(".fp-e-weight");
+        w.oninput = () => {
+          e.weight = Math.max(1, parseInt(w.value, 10) || 1);
+          markDirty();
+          // every chip depends on the total, so refresh the whole pool
+          $oa(".fp-entry").forEach(r2 => {
+            const e2 = curSpawn.entries[parseInt(r2.dataset.i, 10)];
+            const pct = r2.querySelector(".fp-e-pct");
+            if (e2 && pct) pct.textContent = entryPct(curSpawn, e2);
+          });
+        };
+        rowEl.querySelector(".fp-e-del").onclick = () => {
+          curSpawn.entries.splice(i, 1);
+          markDirty(); renderSidebar();
+        };
+      });
+    }
+    $o(".fp-move-view").onchange = e => {
+      sel.moveOverlay = e.target.checked;
+      draw();
+    };
     $oa(".fp-edit").forEach(b => b.onclick = () =>
       typeDialog(libById(b.dataset.id) || typeById(b.dataset.id)));
     $oa(".fp-new").forEach(b => b.onclick = () => typeDialog(null, b.dataset.cat));
@@ -755,6 +1057,7 @@ window.GAMFloorplan = (() => {
       $o(".fp-portal-unlink").onclick = () => unlinkPortal(cur);
     }
     permFilter(side);
+    if (curSpawn) fillMechanism(curSpawn);
   }
 
   async function applyPalette() {
@@ -863,7 +1166,8 @@ window.GAMFloorplan = (() => {
   async function typeDialog(existing, category) {
     const t = existing || {category: category || "cell", name: "", color: "#888888",
                            symbol: "", auto_wall: true, default_edge_type_id: null,
-                           linked_asset: null};
+                           linked_asset: null, passable: true, blocks_movement: false,
+                           blocks_sight: false, is_door: false};
     const edges = library.filter(x => x.category === "edge");
     let link = t.linked_asset;
     modal(`<h3>${existing ? "Edit" : "New"} object type</h3>
@@ -883,6 +1187,13 @@ window.GAMFloorplan = (() => {
         <label>wall type <select id="ft-defedge"><option value="">plan default</option>
           ${edges.map(e => `<option value="${e.id}" ${t.default_edge_type_id === e.id ? "selected" : ""}>${esc(e.name)}</option>`).join("")}
         </select></label>
+        <label><input type="checkbox" id="ft-passable" ${t.passable !== false ? "checked" : ""}> passable</label>
+      </div>
+      <div class="row" id="ft-edge-row">
+        <label><input type="checkbox" id="ft-blockmove" ${t.blocks_movement ? "checked" : ""}> blocks movement</label>
+        <label><input type="checkbox" id="ft-blocksight" ${t.blocks_sight ? "checked" : ""}> blocks sight</label>
+        <label><input type="checkbox" id="ft-door" ${t.is_door ? "checked" : ""}> door</label>
+        <span class="dim">movement data for exported maps</span>
       </div>
       <div class="fp-link-box">
         <div>linked asset: <span id="ft-link-label" class="dim">${link ? esc(link.tab + " / " + link.subtab + " / " + link.name) : "none"}</span>
@@ -906,6 +1217,7 @@ window.GAMFloorplan = (() => {
       const syncRows = () => {
         $("#ft-overlay-row", m).classList.toggle("hidden", cat() !== "overlay");
         $("#ft-cell-row", m).classList.toggle("hidden", cat() !== "cell");
+        $("#ft-edge-row", m).classList.toggle("hidden", cat() !== "edge");
       };
       $("#ft-cat", m).onchange = syncRows;
       syncRows();
@@ -936,6 +1248,18 @@ window.GAMFloorplan = (() => {
       const ok = $("#ft-ok", m);
       if (!can("library.write")) ok.disabled = true;
       const splitBox = $("#ft-split", m);
+      const semNow = () => ({
+        passable: cat() === "cell" ? $("#ft-passable", m).checked : true,
+        blocks_movement: cat() === "edge" ? $("#ft-blockmove", m).checked : false,
+        blocks_sight: cat() === "edge" ? $("#ft-blocksight", m).checked : false,
+        is_door: cat() === "edge" ? $("#ft-door", m).checked : false,
+      });
+      const semOld = () => ({
+        passable: existing?.passable !== false,
+        blocks_movement: !!existing?.blocks_movement,
+        blocks_sight: !!existing?.blocks_sight,
+        is_door: !!existing?.is_door,
+      });
       async function submit(mode) {
         const body = {
           name: $("#ft-name", m).value.trim(),
@@ -944,6 +1268,7 @@ window.GAMFloorplan = (() => {
           auto_wall: cat() === "cell" ? $("#ft-autowall", m).checked : false,
           default_edge_type_id: cat() === "cell" ? ($("#ft-defedge", m).value || null) : null,
           linked_asset_id: link ? link.id : null,
+          ...semNow(),
         };
         if (!existing) body.category = cat();
         if (existing && mode) { body.mode = mode; body.asset_id = asset.id; }
@@ -975,6 +1300,7 @@ window.GAMFloorplan = (() => {
       ok.onclick = async () => {
         if (!existing) return submit(null);
         const bodyName = $("#ft-name", m).value.trim();
+        const now = semNow(), old = semOld();
         const changed =
           bodyName !== existing.name ||
           $("#ft-color", m).value !== existing.color ||
@@ -982,7 +1308,8 @@ window.GAMFloorplan = (() => {
           (cat() === "cell" && $("#ft-autowall", m).checked) !== !!existing.auto_wall ||
           (cat() === "cell" ? ($("#ft-defedge", m).value || null) : null) !==
             (existing.default_edge_type_id || null) ||
-          (link ? link.id : null) !== ((existing.linked_asset || {}).id || null);
+          (link ? link.id : null) !== ((existing.linked_asset || {}).id || null) ||
+          Object.keys(now).some(k => now[k] !== old[k]);
         const curUses = [...cellMap.values()].includes(existing.id) ||
           [...edgeMap.values()].includes(existing.id) ||
           placements.some(p => p.type_id === existing.id);
@@ -1032,17 +1359,29 @@ window.GAMFloorplan = (() => {
         mode: p.mode, sort_order: p.sort_order})),
       portals: portals.map(p => ({id: p.id, name: p.name.trim(),
                                   label: p.label || "", x: p.x, y: p.y})),
+      spawns: spawns.map(sp => ({
+        id: sp.id, tag: (sp.tag || "").trim(), x: sp.x, y: sp.y,
+        trigger: {kind: (sp.trigger.kind || "").trim() || "on_load",
+                  key: sp.trigger.key || ""},
+        count: sp.count, max_active: sp.max_active, cooldown: sp.cooldown,
+        mechanism: sp.mechanism,
+        entries: sp.entries.filter(e => e.target).map(e => ({
+          kind: e.target.kind, id: e.target.id, weight: e.weight}))})),
     };
     try {
       const curName = currentPortal()?.name;
+      const curSpawnTag = currentSpawn()?.tag;
       const out = await jget(`/api/assets/${asset.id}/floorplan`, "PUT", body);
       plan = out;
       types = out.types || [];
       placements = (out.placements || []).map(p => ({...p}));
       portals = (out.portals || []).map(p =>
         ({...p, link: p.link ? {...p.link} : null}));
+      spawns = (out.spawns || []).map(spawnFromApi);
       sel.portalId = portals.find(p => p.name === curName)?.id
         || portals[0]?.id || null;
+      sel.spawnKey = spawns.find(s => s.tag === curSpawnTag)?.key
+        || spawns[0]?.key || null;
       await loadPortalPartners();
       dirty = false;
       $o(".fp-dirty").textContent = "saved";
@@ -1074,11 +1413,45 @@ window.GAMFloorplan = (() => {
       return [x1, y1, x2, y2, typeById(tid)?.name || tid];
     });
     const doc = {
+      format: "gam-floorplan/3",
       name: asset.name, width: plan.width, height: plan.height,
       default_edge: typeById(plan.default_edge_type_id)?.name || null,
-      types: types.map(t => ({category: t.category, name: t.name,
-        color: t.color, symbol: t.symbol, auto_wall: t.auto_wall,
-        linked_asset: t.linked_asset ? `${t.linked_asset.tab}/${t.linked_asset.subtab}/${t.linked_asset.name}` : null})),
+      spawn: (() => {
+        const p = spawns.find(s => (s.tag || "").toLowerCase() === "player");
+        return p ? [p.x, p.y] : null;
+      })(),
+      spawns: spawns.map(sp => {
+        const total = sp.entries.reduce(
+          (n, x) => n + (parseInt(x.weight, 10) || 0), 0) || 1;
+        return {
+          tag: sp.tag, cell: [sp.x, sp.y], trigger: sp.trigger,
+          count: sp.count, max_active: sp.max_active, cooldown: sp.cooldown,
+          mechanism: sp.mechanism,
+          entries: sp.entries.filter(e => e.target).map(e => ({
+            target: e.target.kind === "tab" ? e.target.tab
+              : e.target.kind === "subtab"
+                ? `${e.target.tab}/${e.target.subtab}`
+                : `${e.target.tab}/${e.target.subtab}/${e.target.asset}`,
+            kind: e.target.kind, weight: e.weight,
+            chance: Math.round((parseInt(e.weight, 10) || 0) / total * 1000) / 10})),
+        };
+      }),
+      types: types.map(t => {
+        const rec = {category: t.category, name: t.name, color: t.color,
+          linked_asset: t.linked_asset ? `${t.linked_asset.tab}/${t.linked_asset.subtab}/${t.linked_asset.name}` : null};
+        if (t.category === "cell") {
+          rec.auto_wall = t.auto_wall;
+          rec.default_edge = typeById(t.default_edge_type_id)?.name || null;
+          rec.passable = t.passable;
+        } else if (t.category === "edge") {
+          rec.blocks_movement = t.blocks_movement;
+          rec.blocks_sight = t.blocks_sight;
+          rec.is_door = t.is_door;
+        } else if (t.category === "overlay") {
+          rec.symbol = t.symbol;
+        }
+        return rec;
+      }),
       cells, edges,
       placements: placements.map(p => ({type: typeById(p.type_id)?.name,
         x: p.x, y: p.y, w: p.w, h: p.h, mode: p.mode})),

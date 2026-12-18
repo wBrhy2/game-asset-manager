@@ -8,7 +8,7 @@ regex as the hand-SQL backstop. The application validator is the real
 gate (see [API protocol](api.md)).
 
 This page mirrors reality as shipped. `docs/SCHEMA.md` in the repo is the
-visual companion (ER diagram).
+ER diagram.
 
 ## Catalog
 
@@ -136,8 +136,8 @@ no cascade concerns. 021 seeds the five built-in namespaces.
 
 Registered value types: one optional row per typed value, so
 `vocab_entries` keeps its small shape and untyped namespaces carry no
-rows. Absence reads as `int` (the pre- behaviour, 020 backfills every
-existing `game_var` value). The typed-var payload hook
+rows. Absence reads as `int` (the behaviour before 020, which backfills
+every existing `game_var` value). The typed-var payload hook
 (`vocabs.check_var_payloads`, run after `capschema` on capability
 create/PATCH) enforces Event flow amounts against the kind, mismatch
 422 `var_type`. `vocab.rename` carries the kind row along untouched.
@@ -179,8 +179,11 @@ The global object library and the per-asset maps.
 `id uuid PK`, `category` (`cell` | `edge` | `overlay`), `name` (the tag),
 `color` (`#rrggbb[aa]`), `symbol` (the in-cell glyph, unique among
 overlays), `auto_wall`, `default_edge_type_id` (self FK, SET NULL),
-`linked_asset_id` (assets, RESTRICT), `is_builtin`, `sort_order`,
-timestamps. `UNIQUE (category, lower(name))`.
+`linked_asset_id` (assets, RESTRICT), `passable`, `blocks_movement`,
+`blocks_sight`, `is_door`, `is_builtin`, `sort_order`, timestamps.
+`UNIQUE (category, lower(name))`. A CHECK pins movement fields by
+category: cell keeps `passable`, edge keeps the three blocking flags,
+overlay keeps none.
 
 ### floorplan_palettes / floorplan_palette_types
 
@@ -198,6 +201,21 @@ offers. Applying a palette unions into this set.
 `asset_id uuid PK` (assets CASCADE), `width` / `height` (positive, the cap is
 the `floorplan_max_dim` setting, not a CHECK), `default_edge_type_id`
 (SET NULL), `revision int` (optimistic save guard).
+
+### floorplan_spawns / floorplan_spawn_entries
+
+- `floorplan_spawns`: `id PK`, asset CASCADE, `tag` (1..64, unique per plan
+  case-insensitively, the plan-local state-variable key), `x/y`, `trigger_kind`
+  / `trigger_key`, `spawn_count` (> 0), `max_active` (0 = no cap),
+  `cooldown_sec`, `mechanism jsonb` (an Event payload, object by CHECK),
+  `sort_order`. Bounds against the plan size live in the API, since they span
+  two tables.
+- `floorplan_spawn_entries`: `id PK`, spawn CASCADE, exactly one of `tab_id` /
+  `subtab_id` / `asset_id` (CHECK `num_nonnulls(...) = 1`), `weight` (> 0),
+  `sort_order`. The target FKs are NO ACTION and DEFERRABLE: deleting a
+  plan's own tab still cascades through, while deleting a referenced target
+  fails at commit unless the API's typed-confirm popup removed the entries
+  first.
 
 ### floorplan_cells / floorplan_edges / floorplan_placements
 
@@ -218,6 +236,41 @@ the `floorplan_max_dim` setting, not a CHECK), `default_edge_type_id`
   each portal can appear at most once across both columns, so links are 1:1
   by construction. The colour is stored ONCE here, so both ends always
   render the same value.
+
+## Codes
+
+The redeemable code generator. Nothing here touches the asset library, so
+no manifest mirroring is involved.
+
+### code_key_types
+
+`id uuid PK`, `name`, `scheme` (`symmetric` | `toy_ecc` | `rsa_file`),
+`epoch date` (the symmetric expiry base), `default_valid_days`,
+`next_gift_index` (allocated once, never reused), `note`, timestamps.
+`UNIQUE (lower(name))`.
+
+### code_gifts
+
+`id PK`, `key_type_id` CASCADE, `index` (1..1048575, unique per type),
+`label`, `kind`, `value jsonb`, `retired`, `created_at`. A code carries the
+index only.
+
+### code_secrets
+
+`id PK`, `key_type_id` CASCADE, `note` (why the block exists), `material`
+(hex secret, ECC scalar or PEM private key), `public_key` (derived, empty
+for symmetric), `active`, `is_default`, `created_at`,
+`UNIQUE (key_type_id, material)`. Several active blocks per type are the
+rotation story. A partial unique index keeps one default per type.
+
+### code_batches / code_issues
+
+- `code_batches`: one generation run. `gift_id` (NO ACTION), `count`,
+  `valid_days`, `note`, `created_by` (users SET NULL).
+- `code_issues`: the ledger. `batch_id` SET NULL, `gift_id` / `secret_id`
+  NO ACTION, `serial bigint` (nullable for imports, unique per type when
+  set), `code` (unique per type), `issued_at`, `expires_on date`, `note`,
+  `burned`, `imported`.
 
 ## Workflow tables
 
@@ -247,10 +300,10 @@ timestamps. Written by the export pipeline only.
 ### app_settings
 
 `key text PK, value jsonb, updated_at`. The API whitelists keys:
-`greying_rules` (default `[]`), `ui_prefs` (default `{}`), and
-`instance_display` (default `{}`, shape `{"display_name": "..."}`, the
-site-banner label override. Absent or empty means the instance
-name `GAM-<stack>` shows).
+`greying_rules` (default `[]`), `ui_prefs` (default `{}`) and
+`instance_display` (default `{}`, shape `{"display_name": "..."}`). The
+last one overrides the site-banner label. Absent or empty means the
+instance name `GAM-<stack>` shows.
 
 ### subtab_templates
 
@@ -263,9 +316,10 @@ jsonb. Names are not export filenames (no library path derived).
 `pass_hash` (salted PBKDF2-SHA256), `perms text[]` (keys from the
 `gam/perms.py` registry, validated server-side, `*` = all),
 `must_change` (true on the env-seeded bootstrap row until a password
-change), `sess` (the live session token derivation. Renamed or
-re-passworded users get NULL, which ends those sessions). `all_tabs`: true means the account sees every tab, including tabs created
-later. `*` implies this. New accounts default to false. `id` is the usual
+change), `sess` (the live session token derivation, NULL for renamed or
+re-passworded users, which ends those sessions). `all_tabs`: true means
+the account sees every tab, including tabs created later. `*` implies
+this. New accounts default to false. `id` is the usual
 immutable uuid. Seeded once from `GAM_USER`/`GAM_PASSWORD` when the table
 is empty. Carried by db-dump (minus `sess`) so accounts survive a rebuilt
 database.
@@ -316,6 +370,12 @@ Migrations are append-only.
 | 027 | floorplans: the fourth subtab kind (CHECKs on tabs/subtabs/templates, `shows_on` default), the global object library, palettes, per-asset type selection, plan heads, cells, edges and placements, plus the `object_links` UNION for linked assets |
 | 028 | floorplan starter seeds: `Void` / `Wall` / `Doorway` object types and the `Starter` palette (027 was already applied to a verification DB, so the seeds are a follow-up file) |
 | 029 | floorplan portals: `floorplan_portals` (library-wide unique name, one marker per cell) and `floorplan_portal_links` (canonical 1:1 pair, shared colour stored once) |
+| 030 | Piskel editing: `assets.source_path` (the `.piskel` source lives under `sources/`) |
+| 031 | approval history: append-only `approval_events` log, backfilled from the current review flags |
+| 032 | playable map data: `floorplan_object_types` movement flags (category CHECK), `floorplans.spawn_x` / `spawn_y` (pair + bounds CHECK), and the `Wall` / `Doorway` seed updates |
+| 033 | spawn points: `floorplan_spawns` (tag, cell, trigger, envelope, Event mechanism) and `floorplan_spawn_entries` (weighted tab/subtab/asset pool), the old `spawn_x` / `spawn_y` folded in as the `player` spawn, `spawn_trigger` seeds, and the `object_links` UNION for pool entries and mechanisms |
+| 034 | redeemable codes: `code_key_types` (scheme, epoch, gift counter), `code_gifts`, `code_secrets`, `code_batches` and `code_issues` (the ledger) |
+| 035 | secret notes: `code_secrets.label` renamed to `note`, plus `is_default` (partial unique index: one default block per key type, backfilled) |
 
 ## Uniqueness & FK summary
 
@@ -335,3 +395,7 @@ Migrations are append-only.
 | floorplan_palette | uuid + name | name global | member rows cascade, object types stay |
 | floorplan | asset_id | one plan per asset | cascades from asset, cells/edges/placements/portals cascade with it |
 | floorplan_portal | uuid + name | name library-wide, case-insensitive, one per cell | link row cascades, partner stays unlinked |
+| code_key_type | uuid + name | name global, case-insensitive | gifts, secrets, batches and issues cascade |
+| code_gift | (key_type, index) | index per type, never reused | NO ACTION while codes reference it, retire instead |
+| code_secret | (key_type, material) | material per type | NO ACTION while codes were signed by it, deactivate instead |
+| code_issue | (key_type, code) | code per type, serial per type when set | batch delete sets `batch_id` null |

@@ -80,21 +80,44 @@ Hard conventions (violations are rejected, do not fight them):
   segment_kind/field_path, and dangling refs; the DB view object_links
   answers the same as a single SQL query. The Links screen draws it as a
   filterable diagram, and asset rows carry a smaller Links panel.
+- search_library is the global search: q matches names, labels, paths,
+  descriptions and notes of every table ('*' is a wildcard), target scopes
+  one level, and filters=[{field, value}] narrows on any field listed by
+  GET /api/search/fields (capability.payload searches capability data).
+  The narrow reads search_objects / search_files stay for pickers.
 - Remote collaborator access runs through a tailscale sidecar (PLAN
   §34/§35/§38/§39) that stays inert until two consents hold: hardened
   passwords and the Settings remote-access switch. No host file exists
   and no service restart is needed. get_remote_status (needs
   users.manage) reports the enrollment state, nothing more. This server
   never starts, stops, or configures the tunnel.
+- Redeemable codes (PLAN §61) live under Utilities > Keys & codes: key types own a
+  gift catalog, secret blocks and an issuance ledger. list_code_key_types /
+  create_code_key_type / list_code_gifts / create_code_gift /
+  add_code_secrets / generate_code_secrets / issue_codes / verify_code /
+  list_issued_codes / burn_code / import_codes / delete_issued_code cover
+  it. The tiers are honest: symmetric ships its shared secret, toy_ecc
+  ships a public point over a deliberately small curve, and only rsa_file
+  keeps a private key. Treat the first two as friction against cheating,
+  not security. The generator lives here. The export ships
+  codes/<key_type>.json plus godot/gam_codes.gd (verifier + redeem UI) to
+  the game. Access is a read gate (codes.view), and secret material reads
+  need codes.secrets.
 - Floorplans are their own subtab kind (PLAN §47) backed by a GLOBAL object
   library (cell | edge | overlay types, each with a colour, an optional
   linked asset and an optional glyph), named palettes as saved selections,
   and a per-asset plan of cells (one type each), edges (one object per
-  border) and in-cell overlays (max 4 per cell, single/many/large).
+  border), in-cell overlays (max 4 per cell, single/many/large), portal
+  markers and tagged spawn points. A spawn has a trigger, a runtime
+  envelope and a weighted pool of tab/subtab/asset targets. Its mechanism
+  is an Event flow validated like a capability payload. Types carry
+  movement data: cell passable, edge blocks movement / blocks sight / door.
   get_floorplan / save_floorplan use a revision guard: a stale save is
   refused, reload first. Portal markers pair 1:1 (same plan or across
   plans) through link_floorplan_portals; the pair colour is shared. Exports
-  always emit JSON plus the generic gam_floorplan.gd importer.
+  always emit the plan JSON. Every export also ships the Godot
+  loaders under godot/ (gam_animations / gam_text / gam_events /
+  gam_floorplan, toggled by the emit_godot_* options, on by default).
 
 Full documentation ships in the app's Manual: pages at
 /wiki/overview.md, /wiki/concepts.md, /wiki/storage.md, /wiki/db-schema.md,
@@ -342,6 +365,28 @@ async def get_object(ctx: Context, obj_id: str) -> str:
     point at a deleted target (integrity reports it, PLAN §30)."""
     return await _get(ctx, f"/api/objects/{obj_id}")
 
+
+@server.tool()
+async def search_library(ctx: Context, q: str = "", limit: int = 20,
+                         target: str = "everything",
+                         filters: list | None = None) -> str:
+    """Global search over names, labels, paths, descriptions and notes
+    (case-insensitive; '*' is a wildcard, e.g. idon*.png). target scopes one
+    level: everything | tab | subtab | asset | file | capability |
+    capability_type | template | vocab | floorplan_object_type |
+    floorplan_palette | portal (child levels return the owning asset).
+    filters=[{field, value}] narrows with AND-ed constraints on ANY field of
+    GET /api/search/fields - e.g. {field: "capability.payload", value:
+    "sword"} searches capability data, {field: "asset.description", ...}
+    descriptions. Rows: {kind, id, label, path, tab_id?, subtab_id?,
+    asset_id?, vocab?}."""
+    params: dict = {"q": q, "limit": limit, "target": target}
+    rows = [f"{x.get('field')}:{x.get('value', '')}"
+            for x in (filters or []) if isinstance(x, dict)]
+    if rows:
+        params["f"] = rows
+    return await _get(ctx, "/api/search", params)
+
 @server.tool()
 async def list_links(ctx: Context, asset_id: str = "", source_asset_id: str = "",
                      target_id: str = "", tab_id: str = "",
@@ -383,13 +428,21 @@ async def create_floorplan_object_type(ctx: Context, category: str, name: str,
                                        symbol: str = "",
                                        auto_wall: bool = True,
                                        default_edge_type_id: str = "",
-                                       linked_asset_id: str = "") -> str:
+                                       linked_asset_id: str = "",
+                                       passable: bool = True,
+                                       blocks_movement: bool = False,
+                                       blocks_sight: bool = False,
+                                       is_door: bool = False) -> str:
     """Add one library object. overlay needs a glyph `symbol` (unique). For a
     cell type, auto_wall generates its perimeter edges from
     default_edge_type_id (a dropdown of edge types) when painted.
-    linked_asset_id ties the type to any library asset (a texture, a scene)."""
+    linked_asset_id ties the type to any library asset (a texture, a scene).
+    Movement data: cell types use passable, edge types use blocks_movement,
+    blocks_sight and is_door (a door the game opens at runtime)."""
     body: dict = {"category": category, "name": name, "color": color,
-                  "symbol": symbol, "auto_wall": auto_wall}
+                  "symbol": symbol, "auto_wall": auto_wall,
+                  "passable": passable, "blocks_movement": blocks_movement,
+                  "blocks_sight": blocks_sight, "is_door": is_door}
     if default_edge_type_id:
         body["default_edge_type_id"] = default_edge_type_id
     if linked_asset_id:
@@ -417,8 +470,10 @@ async def create_floorplan_palette(ctx: Context, name: str,
 @server.tool()
 async def get_floorplan(ctx: Context, asset_id: str) -> str:
     """The aggregate plan: revision, width/height, selected types, cells
-    [x,y,type], edges [x1,y1,x2,y2,type] and placements. Save it back with
-    the SAME revision or the write is refused (no last-writer-wins)."""
+    [x,y,type], edges [x1,y1,x2,y2,type], placements, portals and spawns
+    (tag, cell, trigger, runtime envelope, weighted pool entries and the
+    Event mechanism). Save it back with the SAME revision or the write is
+    refused (no last-writer-wins)."""
     return await _get(ctx, f"/api/assets/{asset_id}/floorplan")
 
 
@@ -426,8 +481,11 @@ async def get_floorplan(ctx: Context, asset_id: str) -> str:
 async def save_floorplan(ctx: Context, asset_id: str, plan: dict) -> str:
     """Replace a plan aggregate (get_floorplan's shape, revision included).
     Cells replace each other, one edge object per border, at most four
-    in-cell objects covering a cell. Dimensions are capped by Settings and
-    painting outside them is rejected."""
+    in-cell objects covering a cell. Portals and spawns upsert by id, pool
+    entries are replaced. A spawn mechanism is validated against the Event
+    schema, and the plan's spawn tags are valid game_var values inside it.
+    Dimensions are capped by Settings and painting outside them is
+    rejected."""
     return await _req(ctx, "PUT", f"/api/assets/{asset_id}/floorplan",
                       json_body=plan)
 
@@ -633,7 +691,9 @@ async def export_preview(ctx: Context, tab_ids: list | None = None,
                          options: dict = {}) -> str:
     """Preflight + diff, writes nothing. options keys: resize, resample,
     include_refs, include_previews, emit_text, emit_animations,
-    emit_db_dump, strict_finals, prune, respect_hand_edits."""
+    emit_floorplans, emit_godot_animations, emit_godot_text,
+    emit_godot_events, emit_godot_floorplan, emit_db_dump,
+    strict_finals, prune, respect_hand_edits."""
     scope = {"tab_ids": tab_ids or [], "subtab_ids": subtab_ids or []}
     return await _post(ctx, "/api/export/preview", {"scope": scope,
                                                     "options": options})
@@ -669,6 +729,130 @@ async def get_manifest(ctx: Context, kind: str = "export",
 async def get_rules(ctx: Context) -> str:
     """Saved greying rules (the same JSON the Settings screen edits)."""
     return await _get(ctx, "/api/settings/greying_rules")
+
+
+# ----------------------------------------------------------------- codes
+@server.tool()
+async def list_code_key_types(ctx: Context) -> str:
+    """Code families (key types) with gift/secret/code counts. Needs
+    codes.view - the Keys & codes screen permission."""
+    return await _get(ctx, "/api/codes/key-types")
+
+
+@server.tool()
+async def create_code_key_type(ctx: Context, name: str, scheme: str,
+                               default_valid_days: int = 2) -> str:
+    """Create a code family. scheme: symmetric (short typed codes, the
+    shared secret ships in the game), toy_ecc (short pasted codes, only the
+    public point ships) or rsa_file (signed JSON license files). Needs
+    codes.write."""
+    return await _post(ctx, "/api/codes/key-types", {
+        "name": name, "scheme": scheme,
+        "default_valid_days": default_valid_days})
+
+
+@server.tool()
+async def list_code_gifts(ctx: Context, key_type_id: str) -> str:
+    """One key type's detail: gifts, secret metadata (fingerprints only) and
+    ledger stats."""
+    return await _get(ctx, f"/api/codes/key-types/{key_type_id}")
+
+
+@server.tool()
+async def create_code_gift(ctx: Context, key_type_id: str, label: str,
+                           kind: str = "", value_json: str = "") -> str:
+    """Add a gift to the frozen-index catalog. value_json is the payload the
+    game applies when redeeming (JSON text: 1000, "victory", {"item": "x"}).
+    Needs codes.write."""
+    value = None
+    if value_json:
+        try:
+            value = json.loads(value_json)
+        except json.JSONDecodeError:
+            raise ToolError("value_json is not valid JSON")
+    return await _post(ctx, f"/api/codes/key-types/{key_type_id}/gifts",
+                       {"label": label, "kind": kind, "value": value})
+
+
+@server.tool()
+async def add_code_secrets(ctx: Context, key_type_id: str, blocks: str) -> str:
+    """Paste secret blocks for a key type: hex lines (symmetric / toy_ecc),
+    PEM private keys (rsa_file) or a JSON backup from the export button.
+    Duplicates are skipped. Needs codes.write."""
+    return await _post(ctx, f"/api/codes/key-types/{key_type_id}/secrets",
+                       {"blocks": blocks})
+
+
+@server.tool()
+async def generate_code_secrets(ctx: Context, key_type_id: str,
+                                count: int = 1) -> str:
+    """Generate fresh secret material (random HMAC secret, toy-ECC keypair
+    or RSA keypair, matching the key type's scheme). Needs codes.generate."""
+    return await _post(ctx, f"/api/codes/key-types/{key_type_id}/secrets/generate",
+                       {"count": count})
+
+
+@server.tool()
+async def issue_codes(ctx: Context, key_type_id: str, gift_id: str,
+                      count: int = 1, valid_days: int | None = None,
+                      expires_on: str = "", note: str = "") -> str:
+    """Generate codes for a key type. expires_on (YYYY-MM-DD) wins over
+    valid_days, which wins over the key type's default. rsa_file codes are
+    returned as license JSON documents. Needs codes.generate."""
+    body: dict = {"gift_id": gift_id, "count": count, "note": note}
+    if valid_days:
+        body["valid_days"] = valid_days
+    if expires_on:
+        body["expires_on"] = expires_on
+    return await _post(ctx, f"/api/codes/key-types/{key_type_id}/issue", body)
+
+
+@server.tool()
+async def verify_code(ctx: Context, key_type_id: str, code: str) -> str:
+    """Decode a code (or license JSON) against a key type's secrets:
+    gift, expiry, serial, whether it is already in the ledger."""
+    return await _post(ctx, f"/api/codes/key-types/{key_type_id}/verify",
+                       {"code": code})
+
+
+@server.tool()
+async def list_issued_codes(ctx: Context, key_type_id: str, q: str = "",
+                            burned: str = "", limit: int = 100) -> str:
+    """The issuance ledger for one key type. burned: '' (all), 'true' or
+    'false'. q filters the code text."""
+    params = {"key_type_id": key_type_id, "limit": limit}
+    if q:
+        params["q"] = q
+    if burned in ("true", "false"):
+        params["burned"] = burned
+    return await _get(ctx, "/api/codes/issues", params)
+
+
+@server.tool()
+async def burn_code(ctx: Context, issue_id: str, burned: bool = True) -> str:
+    """Mark a ledger row burned (bookkeeping only: the game cannot see it).
+    Needs codes.write."""
+    return await _patch(ctx, f"/api/codes/issues/{issue_id}", {"burned": burned})
+
+
+@server.tool()
+async def import_codes(ctx: Context, key_type_id: str, text: str,
+                       gift_id: str = "") -> str:
+    """Adopt existing codes: plain code lines or a CSV (lightspeed's
+    ledger.csv works). Decodable rows fill gift/expiry/serial from the code
+    itself when a matching secret is present; gift_id overrides the gift.
+    Needs codes.write."""
+    body: dict = {"text": text}
+    if gift_id:
+        body["gift_id"] = gift_id
+    return await _post(ctx, f"/api/codes/key-types/{key_type_id}/import", body)
+
+
+@server.tool()
+async def delete_issued_code(ctx: Context, issue_id: str) -> str:
+    """Delete one ledger row (the code keeps working in the game; only the
+    record goes). Needs codes.delete."""
+    return await _req(ctx, "DELETE", f"/api/codes/issues/{issue_id}")
 
 
 # ----------------------------------------------------------------- admin

@@ -2,7 +2,7 @@
 docs/PLAN.md §4.3. Asset rename's filesystem part lands with M2 (files);
 the DB/revalidation contract is final now."""
 import psycopg2
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel
 
 from .. import (approvals, auth, config, db, floorplans, fsstore, manifests,
@@ -33,6 +33,10 @@ class ReorderBody(BaseModel):
 class MoveBody(BaseModel):
     asset_id: str
     target_subtab_id: str
+
+
+class AssetDeleteIn(BaseModel):
+    confirm: str | None = None
 
 
 def _subtab_ctx(conn, subtab_id: str) -> dict | None:
@@ -234,9 +238,11 @@ def patch_asset(asset_id: str, body: AssetPatch, request: Request):
 
 
 @router.delete("/api/assets/{asset_id}")
-def delete_asset(asset_id: str, request: Request):
+def delete_asset(asset_id: str, request: Request,
+                 body: AssetDeleteIn | None = Body(None)):
     # §41: deletes stay on library.delete, but only within editable tabs
     scopes.require_request(request, scopes.tab_of_asset(asset_id), "edit")
+    spawn_subs: list[str] = []
     with db.get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -252,6 +258,25 @@ def delete_asset(asset_id: str, request: Request):
             if linked:
                 raise Conflict(f"in use by {len(linked)} floorplan object type(s): "
                                f"{', '.join(linked)} - unlink or delete them first")
+            # §59: spawn pool entries are dropped only after a typed confirm
+            guard = floorplans.spawn_refs_for(cur, "asset", asset_id)
+            if guard["refs"]:
+                confirm = ((body.confirm if body else "") or "").strip()
+                if not confirm:
+                    raise HTTPException(status_code=409, detail={
+                        "needs_confirmation": True,
+                        "confirm_value": row[0],
+                        "spawns": guard["refs"],
+                        "message": f"'{row[0]}' is used by {len(guard['refs'])} "
+                                   f"spawn pool entr(y/ies)",
+                    })
+                if confirm != row[0]:
+                    raise Invalid([{
+                        "field": "confirm", "code": "mismatch",
+                        "message": f"Type the asset name '{row[0]}' exactly "
+                                   f"to drop the spawn entries"}])
+                floorplans.drop_spawn_refs(cur, "asset", asset_id)
+                spawn_subs = guard["subtabs"]
             cur.execute("SELECT path, original_path FROM files WHERE asset_id <> %s",
                         (asset_id,))
             exclude = {x for r in cur.fetchall() for x in r if x}
@@ -260,6 +285,7 @@ def delete_asset(asset_id: str, request: Request):
         paths = fsstore.asset_paths(row[2], row[1], row[0], other_tracked=exclude)
     trashed = fsstore.trash_paths(paths, f"{row[1]}-{row[0]}")
     manifests.sync_subtab(str(row[3]))
+    manifests.sync_subtabs(spawn_subs)
     return {"ok": True, "library_trashed_to": str(trashed) if trashed else None}
 
 

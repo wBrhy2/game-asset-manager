@@ -598,10 +598,11 @@ window.GAMForms = (() => {
        *  carry the registry type in parentheses - "gold (numeric)" - to
        *  guide selection; untyped namespaces and unregistered fallback
        *  values stay plain. */
-      function varControl(it, vocabName, emit, refresh) {
+      function varControl(it, vocabName, emit, refresh, ctx) {
         return (async () => {
           const sel = document.createElement("select");
-          const vals = await getVocab(vocabName);
+          const vals = [...new Set([...await getVocab(vocabName),
+                                   ...(ctx?.vocabExtras?.[vocabName] || [])])];
           sel.append(new Option("—", ""));
           for (const v of vals) {
             const kl = kindLabel(vocabName, v);
@@ -718,7 +719,7 @@ window.GAMForms = (() => {
         return bar;
       }
 
-      async function chipRow(it, list, idx, fieldsNow) {
+      async function chipRow(it, list, idx, fieldsNow, ctx) {
         const row = document.createElement("div");
         row.className = "gf-segchip";
         const pre = document.createElement("span");
@@ -726,7 +727,7 @@ window.GAMForms = (() => {
         pre.textContent = it.kind === "requirement" ? "if" : "→";
         // the box edits a game variable; the if/→ prefix carries the reading
         const pVocab = fieldsNow?.find(x => x.key === "param")?.vocab || "game_var";
-        const p = await varControl(it, pVocab, emit, refresh);
+        const p = await varControl(it, pVocab, emit, refresh, ctx);
         p.className = "gf-seg-var";
         const a = amtControl(it, () => kindOf(pVocab, it.param), emit, refresh, 54);
         const x = document.createElement("button");
@@ -747,7 +748,7 @@ window.GAMForms = (() => {
         return row;
       }
 
-      async function blockRow(it, list, idx, depth, siblings, fieldsNow) {
+      async function blockRow(it, list, idx, depth, siblings, fieldsNow, ctx) {
         const childFNow = fieldsNow.find(x => x.type === "group");
         const row = document.createElement("div");
         row.className = "gf-segrow" + (depth > 0 ? " gf-sub" : "");
@@ -781,7 +782,7 @@ window.GAMForms = (() => {
           // param/amt edit a game variable: gate/effect rows (and custom
           // kinds) only. choice/outcome are text+structure (PLAN §19).
           const pVocab = fieldsNow.find(x => x.key === "param")?.vocab || "game_var";
-          const p = await varControl(it, pVocab, emit, refresh);
+          const p = await varControl(it, pVocab, emit, refresh, ctx);
           p.className = "gf-seg-param";
           line.appendChild(p);
           line.appendChild(amtControl(it, () => kindOf(pVocab, it.param), emit, refresh, 56));
@@ -809,7 +810,7 @@ window.GAMForms = (() => {
           it.children = Array.isArray(it.children) ? it.children : [];
           const kids = document.createElement("div");
           kids.className = "gf-seg-kids";
-          await renderList(it.children, kids, depth + 1, childFNow.fields || []);
+          await renderList(it.children, kids, depth + 1, childFNow.fields || [], ctx);
           const chips = kids.querySelectorAll(":scope > .gf-segchip").length;
           if (chips && chips === kids.children.length - 1) kids.classList.add("gf-seg-chain");
           row.appendChild(kids);
@@ -818,14 +819,14 @@ window.GAMForms = (() => {
       }
       function refreshPcts() { /* pcts recompute on structural refresh; typing stays cheap */ }
 
-      async function renderList(list, container, depth, fieldsNow) {
+      async function renderList(list, container, depth, fieldsNow, ctx) {
         for (let i = 0; i < list.length; i++) {
           const it = list[i];
           if (depth > 0 && chipKinds.includes(it.kind)
               && !(it.children && it.children.length)) {
-            container.appendChild(await chipRow(it, list, i, fieldsNow));
+            container.appendChild(await chipRow(it, list, i, fieldsNow, ctx));
           } else {
-            container.appendChild(await blockRow(it, list, i, depth, list, fieldsNow));
+            container.appendChild(await blockRow(it, list, i, depth, list, fieldsNow, ctx));
           }
         }
         container.appendChild(await addBar(list, depth, fieldsNow));
@@ -841,7 +842,7 @@ window.GAMForms = (() => {
         if (isFlow) {
           const root = document.createElement("div");
           root.className = "gf-seg-kids gf-root";
-          await renderList(items, root, 0, fields);
+          await renderList(items, root, 0, fields, ctx);
           if (seq !== refreshSeq) return;   // a newer refresh owns the box
           box.appendChild(root);
         } else {

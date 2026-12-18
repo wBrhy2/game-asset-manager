@@ -2,9 +2,9 @@
 
 GAM (Game Asset Manager) is a self-hosted asset manager for game projects.
 You organize content as **tabs → subtabs → assets**, attach files and
-typed capabilities, and export a ready-to-use asset tree plus JSON
-registries. It runs as one `docker compose` stack: a FastAPI app,
-Postgres 16 and a companion mDNS announcer. Multi-user accounts are
+typed capabilities, and export the asset tree plus JSON registries. It
+runs as one `docker compose` stack: a FastAPI app, Postgres 16 and an
+mDNS announcer. Multi-user accounts are
 built in, with per-account permissions and port 8420 by default. A
 Tailscale sidecar can bring collaborators in through your own tailnet.
 It stays inert until an admin consents (hardened passwords plus the
@@ -40,15 +40,15 @@ game-specific ships in the product.
 
 ## Subtab kinds
 
-A subtab's kind picks the default editor. It is not a wall: any asset can
-still take files and any capability.
+A subtab's kind picks the default editor. It only picks the default: any
+asset can still take files and any capability.
 
 | Kind | For | Row UI |
 |---|---|---|
 | `image` | sprite / icon / art pipeline | name + description + file slots, target size, optional gallery |
 | `text` | freeform documents, lore | long-form markdown body, still takes ref images |
 | `blank` | event-style records with repeated typed entries | entry list backed by an auto-created capability type |
-| `floorplan` | cell maps: rooms, terrain, walls, doors, decorations | canvas editor over three layers (cells, edges, in-cell objects), backed by the global floorplan object library |
+| `floorplan` | cell maps: rooms, terrain, walls, doors, decorations | canvas editor over five layers (cells, edges, in-cell objects, portals, spawn points), backed by the global floorplan object library, with per-type movement flags and weighted spawn pools carrying Event mechanics |
 
 A tab can hold subtabs of different kinds at once, and every kind still
 takes files and capabilities.
@@ -70,10 +70,15 @@ takes files and capabilities.
 | **Values** | the game-variable and dropdown registries: namespaces, usage counts, add (with a type: numeric / string / boolean), retype, rename (cascades into events) and delete. The curated view hides the fixed options of app-internal namespaces |
 | **Links** | the cross-object relationship map: every `obj_ref` link drawn as a filterable diagram |
 | **Completion** | approval counts and percentages by tab/subtab/type, a date range for progress over time, and optional person grouping (needs `report.view`) |
+| **Codes** | redeemable code generator: key types, gift catalogs, secret blocks, the issuance ledger and CSV import/export |
 | **Export** | scope + options, preflight report, diff, run history |
 | **Settings** | instance banner name, users & permissions (create accounts, tick permission boxes), greying-rule builder, bulk un-verify job, library integrity audit, rebuild from library, tab/subtab deletion, appearance (dark/light/custom theme colors), network card |
 | **Jobs** | queue monitor, log viewer, cancel, batch script render |
 | **Manual** | this built-in reference |
+
+The topbar search box (press `/`) searches the whole library at once, with
+wildcards and user-composed filters. The Search section in
+[Core concepts](concepts.md) covers it.
 
 ![Library screen with an image asset expanded](img/r01-library-overview.png)
 
@@ -103,11 +108,14 @@ advertisement, the game-variable registry and Values screen (migration
 019, with the screen's manageable view over the structural vocab trio),
 grid-traversal animation playback, and typed game variables (`int` /
 `string` / `bool` registry kinds with type-aware amount widgets,
-migration 020). The current UI round gives tab buttons a done/total label
-and puts every context menu behind a visible ⋮ button. The Settings
-delete card is actionable per subtab. The Values screen gained table
-descriptions, per-value notes and a designer namespace combo (migration
-021).
+migration 020). Tab buttons now carry a done/total label, and every
+context menu sits behind a visible ⋮ button. The Settings delete card is
+actionable per subtab. The Values screen gained table descriptions,
+per-value notes and a designer namespace combo (migration 021). Later
+migrations add object targets in Event rows (022), multi-user accounts
+with per-tab access (023/024), the cross-object links map (025/026),
+floorplans with portals, movement data and spawn pools (027-029, 032/033),
+Piskel sources (030), approval history (031) and redeemable codes (034).
 
 ## Quick start
 
@@ -140,8 +148,9 @@ The loop the whole product exists for:
    the path). The ⇪ arrow on the final row uploads or replaces it, and the
    + box in the reference section adds reference images.
    Replacing a final never destroys anything: the old working
-   copy + original stay on disk as `-v1`, `-v2`, ... and the row's version
-   strip under the image lets you cycle through them and restore any one.
+   copy + original stay on disk as `-v1`, `-v2`, and so on, and the row's
+   version strip under the image lets you cycle through them and restore
+   any one.
    The pencil on a final opens the **Piskel editor**: the editable source
    saves per asset (reopening keeps layers and frames) and the save menu's
    Save spritesheet as .png publishes through that same replacement path.
@@ -155,8 +164,8 @@ The loop the whole product exists for:
 
    ![Files zone with final art, reference art and upload slots](img/m06-files-zone.png)
 4. **Attach capabilities** with the quick-add bar (+ sprite strip, +
-   animation, + tags, + palette, + godot script, + event...). The `▶
-   view` button animates strips/clips live from your unsaved edits.
+   animation, + tags, + palette, + godot script, + event, and more). The
+   `▶ view` button animates strips/clips live from your unsaved edits.
    Event effect/gate variables are registered values: pick one from the
    dropdown or mint it on the spot, and the Values tab shows every variable
    and where it is used. Each table card takes an editable "what is this
@@ -188,24 +197,27 @@ The loop the whole product exists for:
    record. Drop the folder into your game project.
 
    ![Clean export preflight result](img/m26-export-result.png)
-8. **In Godot:** read `manifest.json` to walk the tree, build
-   `SpriteFrames` from `animations.json`, load `text/*.json` into
-   dialogue/localization (copy-paste loader scripts in
-   [JSON structures](json-outputs.md)).
+8. **In Godot:** copy the output folder into the project and use the
+   loader scripts the export ships under `godot/`:
+   `GamAnimations.build_sprite_frames` builds `SpriteFrames` from
+   `animations.json`, `GamText` and `GamEvents` read `text/*.json`,
+   `GamFloorplan` reads the plans. The optional `godot-addon/` package
+   adds a `GamMap` node and a `GamRuntime` helper on top. Their APIs are
+   in [JSON structures](json-outputs.md).
 9. **Recovery.** Any mutation keeps `library/<tab>/<sub>/manifest.json`
    current. If `data/postgres/` dies: bring the stack up empty, Settings
    → Rebuild from library (or `POST /api/admin/rebuild` with
    `confirm: REBUILD`), done. `GET /api/admin/integrity` (same screen)
    audits DB ↔ disk drift both ways, including stale mirrors, at any
    time. `scripts/live_db_loss_demo.py` (`create`, wipe, `verify`,
-   `rebuild`) demonstrates the whole story.
+   `rebuild`) demonstrates the flow.
 
 ## Where to read on
 
 - [Core concepts](concepts.md): kinds, capabilities, identity rules, review state
 - [On-disk layout](storage.md): `library/` and `output/` structure
 - [Database schema](db-schema.md): every table, FK and constraint
-- [JSON structures](json-outputs.md): export files, field schemas, capability XML, copy-paste Godot loader
+- [JSON structures](json-outputs.md): export files, field schemas, capability XML, the shipped Godot loaders
 - [API protocol](api.md): endpoints, auth, error conventions
 - [Script runners](scripts.md): the Godot / python contract
 - [MCP protocol](mcp.md): built-in agent access at `/mcp`

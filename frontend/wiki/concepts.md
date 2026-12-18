@@ -23,10 +23,10 @@
   0 < n ≤ 16384, NULL = native).
 - An asset's final art is one slot. Replacing it is never destructive.
   The superseded working copy and original stay on disk as
-  `<name>-v1.*`, `-v2.*`, ... beside the canonical file, and the DB keeps
+  `<name>-v1.*`, `-v2.*`, and so on beside the canonical file, and the DB keeps
   pointing at the versionless name. The asset row's `versions:` strip
   under the image cycles the preview through them. It can restore any one,
-  which archives today's content as the next version.
+  which archives the current content as the next version.
 
 ![Version strip under a final with the restore button](img/m07-version-strip.png)
 
@@ -58,7 +58,7 @@ A **capability type** describes a form: a name, `cardinality`
 (`one` or `many`), a `field_schema` (ordered typed field definitions)
 and `shows_on` (which subtab kinds it appears on). It can also carry an
 `output_kind` (`image` or `json`) and a `runner` (`godot` or `python`).
-`pil` is reserved-dead: kept only in the CHECK, not usable. See
+`pil` is reserved but unusable: it stays in the CHECK only. See
 [Script runners](scripts.md).
 
 A **capability instance** (a "+" click on an asset) attaches a labeled
@@ -68,8 +68,8 @@ carry `approved` and `sort_order`. Uniqueness: `(asset, type, label)`.
 
 - **Global types** are created in the Capabilities screen. Built-ins are
   delete-protected but fully editable.
-- **Owned types** belong to one subtab (`owner_subtab_id`) and die with
-  it. A blank subtab always owns a `many` entries type (its rows are
+- **Owned types** belong to one subtab (`owner_subtab_id`) and are
+  deleted with it. A blank subtab always owns a `many` entries type (its rows are
   capability instances, the events-manager pattern generalized). An
   image/text subtab owns a `one` fields type only when a schema was
   supplied through a template or explicit `entry_fields`.
@@ -131,8 +131,8 @@ final image against the current grid and fills `Frame size` for you.
 The final art row's pencil button opens the asset in a Piskel editor served
 by the same app (`/piskel-edit.html?asset=<id>`). What you edit is the
 asset's **editable source**, a `.piskel` document that keeps layers,
-frames, fps and palette, not a flattened PNG. It reopens exactly where you
-left it.
+frames, fps and palette, not a flattened PNG. It reopens with every layer
+and frame intact.
 
 - Opening order: the saved source first. If there is none, the final PNG
   is loaded, and an asset with `sprite_strip` settings is split into frames
@@ -184,7 +184,7 @@ The editor trims the slots per kind, because each field has one job:
 | `requirement` | a gate, rendered `if <var> <amount>` | `param` = which game variable, `amount` = comparison value (number = threshold, string/bool = equality), optional `target` = whose variable |
 | `effect` | the actual mutation, rendered `→ <var> <amount>` | `param` = which game variable, `amount` = value (number = delta, string = assignment, bool = set-to), optional `target` = whose variable |
 
-So the **effect** row is where the game's variables change: `param` names
+The **effect** row is where the game's variables change: `param` names
 the variable, `amount` is its **value slot**. Outcomes roll. They carry no
 variable edits. `param` is a **registered value**: a vocab
 field on the `game_var` namespace. It renders as a dropdown with an
@@ -218,8 +218,8 @@ subtab). ✕ clears. The uuid is immutable, so renames never break the
 relationship. The mirror re-syncs the uuid-free name path
 (`"obj_path": "Characters/NPCs/npc1"`, depth = kind) and the export
 carries the fresh names. Saving with an unknown id rejects 422
-`ownership`. Deleting the target later is allowed by design (no
-blockade), and Settings → Library integrity reports `dangling_obj_ref`
+`ownership`. Deleting the target later is allowed by design (nothing
+blocks it), and Settings → Library integrity reports `dangling_obj_ref`
 for every payload still pointing at the hole. Reads: `GET /api/objects?q=`
 (search) and `GET /api/objects/{id}` (resolve for re-display).
 
@@ -248,8 +248,8 @@ canvas with three layers over the same grid:
   the eraser deletes (absence is "void", nothing is stored for empty
   space). A cell type with `auto_wall` puts an edge object on its
   perimeter as you paint, using its own default wall type, the plan's
-  default, or nothing. Open ground generates no walls itself. Open
-  ground next to a walled cell still gets the walled neighbour's wall.
+  default, or nothing. Open ground generates no walls. Next to a walled
+  cell, it gets that neighbour's wall.
 - **Between cells.** One object per cell border (a wall, a doorway, a
   window, or anything you invent). Pick a type, then Add or Remove, then
   click two adjacent cells. Removal is scoped to the selected type, so a
@@ -259,11 +259,23 @@ canvas with three layers over the same grid:
   cell. Up to four per cell, laid out as center, halves, or quadrants.
   `single` places one, `many` places one independent copy per selected
   cell, `large` places one object spanning the selection with a letter per
-  cell (`1a`, `1b`, ...). Each can be tied to another asset in the library.
+  cell (`1a`, `1b`, and so on). Each can be tied to another asset in the
+  library.
 - **Portals.** A fourth marker layer: a named cell marker with an optional
   label and at most one partner, in the same plan or another one. Names are
   library-wide unique. The pair shares one colour (stored once on the
   link, never copied to both ends). Deleting a plan unlinks its partner.
+- **Spawn points.** A fifth marker layer: a tagged cell marker. The tag is
+  unique inside the plan and doubles as its state-variable key in the game.
+  Each spawn carries a trigger, a runtime envelope (count, max active,
+  cooldown) and a weighted pool. Trigger kinds ship as `on_load`,
+  `on_enter`, `on_timer`, `on_var` and `on_event`, and you can invent more.
+  A pool entry targets a whole tab, a subtab or one asset. One entry at
+  100% is a fixed sprite. Several entries are a group of candidates with
+  relative weights. The Event flow attached to a spawn expresses its
+  conditions and effects (the same segment builder as the Event
+  capability). The mechanism can reference the plan's spawn tags as game
+  variables.
 
 ![Floorplan row zone with the plan summary and editor button](img/m40-floorplan-rowzone.png)
 
@@ -282,6 +294,15 @@ The **object library is global**: a type has a tag, a category
 and an optional linked asset (a texture, a scene, wall art). **Palettes**
 are named saved selections of library objects. Applying one unions its
 types into the plan, so a plan can borrow from any palette in any tab.
+
+Movement data belongs to the type. A cell type can be non-passable. An edge
+type can block movement, block sight and be a door. Spawn points are tagged
+and pooled, each with its own trigger and Event flow. The pencil next
+to a type edits the flags that fit its category. The editor has a spawn
+tool and a movement overlay that tints blocked cells, blocked edges, doors
+and the spawns. A doorway is only a marker: the game decides when it opens.
+The export ships the data as `gam-floorplan/3`. Older plans still load with
+walkable defaults, and a v2 plan's single spawn reads as a `player` record.
 
 ![Editor side panel with cell, edge and in-cell type rows](img/m42-floorplan-side-tools.png)
 
@@ -342,6 +363,36 @@ screen on it. Deleting a target is never blocked. The
 map shows the dangling edge instead.
 
 ![Asset row links panel with outbound links and open map button](img/m20-asset-links-panel.png)
+
+## Search
+
+The topbar search box (press `/` to focus, Esc to close) queries every
+name- and label-bearing table at once: tabs, subtabs, assets, capability
+types, templates, registered values, floorplan object types, palettes and
+portals. It matches names, labels, paths, descriptions and notes,
+case-insensitively.
+
+`*` is a wildcard. `idon*.png` finds `idontremember.png`, and the pattern is
+anchored to the whole value like a glob, so `*ont.*` matches only when a dot
+follows `ont` immediately. `%` and `_` are literal characters.
+
+The target selector scopes the search to one level. Everything is the
+default. Child levels (Files, Capabilities) still return the owning asset,
+because that is the row you act on.
+
+`+ filter` adds an AND-ed constraint on any field the server publishes at
+`GET /api/search/fields`: capability data (the payload JSON), descriptions,
+file paths, kinds, roles, notes, and so on. The catalog is the contract.
+The UI builds its selects from it, so a new searchable field needs no
+frontend change. Filters narrow the result set to the kinds they apply to:
+a capability-data filter keeps asset rows only, and the matched
+capability's type name is appended to the row's path. Payload search is a
+plain text match over the JSON, not an indexed full-text search. At a
+library's usual size that is instant.
+
+Clicking a result navigates with the normal helpers: a tab opens its
+screen, a subtab selects it, an asset expands and flashes in its list.
+Agents get the same query as `search_library` over MCP.
 
 ## Vocab (type-as-data dropdowns)
 
@@ -434,13 +485,34 @@ and a rate per group, a bucketed series with cumulative net, and an as-of
 snapshot rebuilt from the latest decision per entity. Events written by
 the migration 031 backfill are flagged and can be included, excluded or
 isolated. Rows group by tab, subtab, type and optionally person. The type
-is the measure's own identity: capability type for values, file role for
-files. Person grouping puts approved rows under their approver and the
-rest under (unassigned).
+column holds the capability type for values and the file role for files.
+Person grouping puts approved rows under their approver and the rest
+under (unassigned).
 
 The report is read-only. It is gated by `report.view` and narrows to the
 tabs the account can view. Nothing reaches the library, the manifests or
 the export tree.
+
+## Redeemable codes
+
+Utilities → Keys & codes mints the codes a game hands out. Three schemes share
+one model:
+
+- A **key type** is a family of codes. It fixes the scheme and the expiry
+  epoch, and owns a gift catalog, secret blocks and a ledger.
+- A **gift** is one catalog entry with a frozen index. A code carries the
+  index only, and the game reads the catalog to learn the reward.
+- A **secret block** is the key material. Several can stay active at
+  once, so rotation does not kill codes already out.
+- The **ledger** records every issued or imported code. Burning a code is
+  bookkeeping, because the game verifies offline.
+
+The schemes differ in what ships and what cheating costs. Symmetric codes
+ship their shared secret, so they are friction only. Toy-ECC codes ship a
+public point over a deliberately small curve, so they are stronger
+friction. RSA license files keep the private key in GAM and are the only
+tier meant to hold. [Redeemable codes](codes.md) covers the formats, the
+export and the Godot verifier.
 
 ## Deletion safety
 

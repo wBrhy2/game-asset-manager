@@ -25,6 +25,12 @@ class TypeIn(BaseModel):
     auto_wall: bool = True
     default_edge_type_id: str | None = None
     linked_asset_id: str | None = None
+    # §58 movement semantics: cell owns passable, edge owns the blocking
+    # flags, overlay owns none (pin_semantics enforces it)
+    passable: bool = True
+    blocks_movement: bool = False
+    blocks_sight: bool = False
+    is_door: bool = False
 
 
 class TypePatch(BaseModel):
@@ -34,6 +40,10 @@ class TypePatch(BaseModel):
     auto_wall: bool | None = None
     default_edge_type_id: str | None = None
     linked_asset_id: str | None = None
+    passable: bool | None = None
+    blocks_movement: bool | None = None
+    blocks_sight: bool | None = None
+    is_door: bool | None = None
     # §48: "propagate" (default) edits the shared type for every user;
     # "split" forks a copy with these edits for one asset only (asset_id
     # required) and repoints that asset's cells/edges/placements to it.
@@ -76,13 +86,16 @@ def _type_values(body, category: str) -> dict:
     if category != "cell":
         body.auto_wall = False
         body.default_edge_type_id = None
+    sem = floorplans.pin_semantics(category, {
+        "passable": body.passable, "blocks_movement": body.blocks_movement,
+        "blocks_sight": body.blocks_sight, "is_door": body.is_door})
     if errs:
         raise Invalid(errs)
     return {"name": floorplans.normalize_label(body.name),
             "color": body.color, "symbol": symbol,
             "auto_wall": bool(body.auto_wall),
             "default_edge_type_id": body.default_edge_type_id,
-            "linked_asset_id": body.linked_asset_id}
+            "linked_asset_id": body.linked_asset_id, **sem}
 
 
 def _uniq_conflict(exc: psycopg2.errors.UniqueViolation) -> Conflict:
@@ -111,14 +124,18 @@ def create_type(body: TypeIn):
             cur.execute(
                 """INSERT INTO floorplan_object_types
                        (category, name, color, symbol, auto_wall,
-                        default_edge_type_id, linked_asset_id, sort_order)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s,
+                        default_edge_type_id, linked_asset_id,
+                        passable, blocks_movement, blocks_sight, is_door,
+                        sort_order)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                            (SELECT COALESCE(MAX(sort_order), 0) + 1000
                               FROM floorplan_object_types WHERE category = %s))
                    RETURNING id::text""",
                 (body.category, vals["name"], vals["color"], vals["symbol"],
                  vals["auto_wall"], vals["default_edge_type_id"],
-                 vals["linked_asset_id"], body.category))
+                 vals["linked_asset_id"], vals["passable"],
+                 vals["blocks_movement"], vals["blocks_sight"], vals["is_door"],
+                 body.category))
             tid = cur.fetchone()[0]
         except psycopg2.errors.UniqueViolation as exc:
             raise _uniq_conflict(exc)
@@ -163,7 +180,8 @@ def patch_type(type_id: str, body: TypePatch):
     with db.get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("""SELECT category, name, color, symbol, auto_wall,
-                                  default_edge_type_id::text, linked_asset_id::text
+                                  default_edge_type_id::text, linked_asset_id::text,
+                                  passable, blocks_movement, blocks_sight, is_door
                            FROM floorplan_object_types WHERE id::text = %s FOR UPDATE""",
                         (type_id,))
             row = cur.fetchone()
@@ -178,6 +196,10 @@ def patch_type(type_id: str, body: TypePatch):
                             else body.default_edge_type_id)
             linked = (row[6] if "linked_asset_id" not in supplied
                       else body.linked_asset_id)
+            flags = {k: (row[7 + i] if getattr(body, k) is None
+                         else bool(getattr(body, k)))
+                     for i, k in enumerate(floorplans.SEMANTIC_KEYS)}
+            sem = floorplans.pin_semantics(category, flags)
             errs = floorplans.label_errors(name, "name") + floorplans.color_errors(color)
             if category == "overlay":
                 if not symbol:
@@ -199,9 +221,13 @@ def patch_type(type_id: str, body: TypePatch):
                         """UPDATE floorplan_object_types
                               SET name = %s, color = %s, symbol = %s, auto_wall = %s,
                                   default_edge_type_id = %s, linked_asset_id = %s,
+                                  passable = %s, blocks_movement = %s,
+                                  blocks_sight = %s, is_door = %s,
                                   updated_at = now()
                             WHERE id = %s""",
-                        (name, color, symbol, auto_wall, default_edge, linked, type_id))
+                        (name, color, symbol, auto_wall, default_edge, linked,
+                         sem["passable"], sem["blocks_movement"],
+                         sem["blocks_sight"], sem["is_door"], type_id))
                 except psycopg2.errors.UniqueViolation as exc:
                     raise _uniq_conflict(exc)
                 subs = floorplans.subtabs_using_type(cur, type_id)
@@ -237,13 +263,17 @@ def patch_type(type_id: str, body: TypePatch):
                     cur.execute(
                         """INSERT INTO floorplan_object_types
                                (category, name, color, symbol, auto_wall,
-                                default_edge_type_id, linked_asset_id, sort_order)
-                           VALUES (%s, %s, %s, %s, %s, %s, %s,
+                                default_edge_type_id, linked_asset_id,
+                                passable, blocks_movement, blocks_sight, is_door,
+                                sort_order)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                                    (SELECT COALESCE(MAX(sort_order), 0) + 1000
                                       FROM floorplan_object_types WHERE category = %s))
                            RETURNING id::text""",
                         (category, new_name, color, new_symbol, auto_wall,
-                         default_edge, linked, category))
+                         default_edge, linked, sem["passable"],
+                         sem["blocks_movement"], sem["blocks_sight"],
+                         sem["is_door"], category))
                     result_id = cur.fetchone()[0]
                 except psycopg2.errors.UniqueViolation as exc:
                     raise _uniq_conflict(exc)
@@ -313,7 +343,8 @@ def _palette_types(cur, palette_ids: list[str] | None = None) -> dict:
         where, params = "pt.palette_id::text = ANY(%s)", (palette_ids,)
     cur.execute(
         f"""SELECT pt.palette_id::text, t.id::text, t.category, t.name, t.color,
-                   t.symbol, t.auto_wall, t.default_edge_type_id::text,
+                   t.symbol, t.auto_wall, t.passable, t.blocks_movement,
+                   t.blocks_sight, t.is_door, t.default_edge_type_id::text,
                    t.linked_asset_id::text, la.name, lsub.name, ltab.name,
                    t.is_builtin, t.sort_order, {floorplans.USAGE_COLS}
             FROM floorplan_palette_types pt

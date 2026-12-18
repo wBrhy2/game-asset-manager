@@ -35,6 +35,33 @@ def _path(tab: str, sub: str) -> Path:
     return fsstore.subtab_dir(tab, sub) / FILENAME
 
 
+def _file_paths(cur, fids) -> dict:
+    if not fids:
+        return {}
+    cur.execute("SELECT id::text AS id, path FROM files WHERE id::text = ANY(%s)",
+                (list(fids),))
+    return {r["id"]: r["path"] for r in cur.fetchall()}
+
+
+def _obj_paths(cur, oids) -> dict:
+    if not oids:
+        return {}
+    cur.execute(
+        """SELECT id::text AS id, name AS path FROM tabs
+            WHERE id::text = ANY(%s)
+           UNION ALL
+           SELECT s.id::text, t.name || '/' || s.name
+             FROM subtabs s JOIN tabs t ON t.id = s.tab_id
+            WHERE s.id::text = ANY(%s)
+           UNION ALL
+           SELECT a.id::text, t.name || '/' || s.name || '/' || a.name
+             FROM assets a
+             JOIN subtabs s ON s.id = a.subtab_id
+             JOIN tabs t ON t.id = s.tab_id
+            WHERE a.id::text = ANY(%s)""", (list(oids), list(oids), list(oids)))
+    return {r["id"]: r["path"] for r in cur.fetchall()}
+
+
 def _floorplan_sections(cur, ids: list) -> dict:
     """asset id -> uuid-free floorplan mirror (PLAN §47): dimensions, the
     selected type definitions by name, cells, edges and placements. Linked
@@ -42,21 +69,21 @@ def _floorplan_sections(cur, ids: list) -> dict:
     if not ids:
         return {}
     cur.execute(
-        """SELECT asset_id::text AS asset, width, height,
-                  dt.name AS default_edge
+        """SELECT asset_id::text AS asset, width, height, dt.name AS default_edge
            FROM floorplans f
            LEFT JOIN floorplan_object_types dt ON dt.id = f.default_edge_type_id
            WHERE asset_id = ANY(%s::uuid[])""", (ids,))
     out = {r["asset"]: {"width": r["width"], "height": r["height"],
                         "default_edge": r["default_edge"], "types": [],
                         "cells": [], "edges": [], "placements": [],
-                        "portals": []}
+                        "portals": [], "spawns": []}
            for r in cur.fetchall()}
     if not out:
         return out
     cur.execute(
         """SELECT fat.asset_id::text AS asset, t.category, t.name, t.color,
-                  t.symbol, t.auto_wall, dt.name AS default_edge,
+                  t.symbol, t.auto_wall, t.passable, t.blocks_movement,
+                  t.blocks_sight, t.is_door, dt.name AS default_edge,
                   ltab.name AS link_tab, lsub.name AS link_sub,
                   la.name AS link_asset, t.is_builtin, t.sort_order
            FROM floorplan_asset_types fat
@@ -71,6 +98,8 @@ def _floorplan_sections(cur, ids: list) -> dict:
         out[r["asset"]]["types"].append({
             "category": r["category"], "name": r["name"], "color": r["color"],
             "symbol": r["symbol"], "auto_wall": r["auto_wall"],
+            "passable": r["passable"], "blocks_movement": r["blocks_movement"],
+            "blocks_sight": r["blocks_sight"], "is_door": r["is_door"],
             "default_edge": r["default_edge"],
             "linked_asset": (f"{r['link_tab']}/{r['link_sub']}/{r['link_asset']}"
                              if r["link_asset"] else None),
@@ -111,6 +140,49 @@ def _floorplan_sections(cur, ids: list) -> dict:
         out[r["asset"]]["portals"].append({
             "name": r["name"], "label": r["label"], "x": r["x"], "y": r["y"],
             "link": r["partner"], "color": r["color"]})
+    # spawns: mechanism refs swap to name paths exactly like capability
+    # payloads, pool targets resolve through their FK to one obj_path
+    cur.execute(
+        """SELECT id::text AS id, asset_id::text AS asset, tag, x, y,
+                  trigger_kind, trigger_key, spawn_count, max_active,
+                  cooldown_sec, mechanism
+           FROM floorplan_spawns WHERE asset_id = ANY(%s::uuid[])
+           ORDER BY asset_id, sort_order, lower(tag)""", (ids,))
+    spawn_rows = cur.fetchall()
+    mechs = [r["mechanism"] for r in spawn_rows if isinstance(r["mechanism"], dict)]
+    fpaths = _file_paths(cur, {i for m in mechs for i in refs.collect_file_ids(m)})
+    opaths = _obj_paths(cur, {i for m in mechs for i in refs.collect_obj_ids(m)})
+    by_spawn = {}
+    for r in spawn_rows:
+        sp = {"tag": r["tag"], "x": r["x"], "y": r["y"],
+              "trigger": {"kind": r["trigger_kind"], "key": r["trigger_key"]},
+              "count": r["spawn_count"], "max_active": r["max_active"],
+              "cooldown": r["cooldown_sec"],
+              "mechanism": refs.obj_ids_to_paths(
+                  refs.ids_to_paths(r["mechanism"] or {}, fpaths), opaths),
+              "entries": []}
+        out[r["asset"]]["spawns"].append(sp)
+        by_spawn[r["id"]] = sp
+    if by_spawn:
+        cur.execute(
+            """SELECT e.spawn_id::text AS spawn_id, e.weight,
+                      COALESCE(tt.name, st.name, at.name) AS tab_name,
+                      COALESCE(ts.name, asub.name) AS subtab_name,
+                      aa.name AS asset_name
+               FROM floorplan_spawn_entries e
+               LEFT JOIN tabs tt      ON tt.id = e.tab_id
+               LEFT JOIN subtabs ts   ON ts.id = e.subtab_id
+               LEFT JOIN tabs st      ON st.id = ts.tab_id
+               LEFT JOIN assets aa    ON aa.id = e.asset_id
+               LEFT JOIN subtabs asub ON asub.id = aa.subtab_id
+               LEFT JOIN tabs at      ON at.id = asub.tab_id
+               WHERE e.spawn_id::text = ANY(%s)
+               ORDER BY e.sort_order, e.id""", (list(by_spawn),))
+        for r in cur.fetchall():
+            path = "/".join(x for x in (r["tab_name"], r["subtab_name"],
+                                       r["asset_name"]) if x)
+            by_spawn[r["spawn_id"]]["entries"].append(
+                {"target": {"obj_path": path}, "weight": r["weight"]})
     return out
 
 
@@ -154,31 +226,12 @@ def build_subtab(conn, subtab_id: str) -> dict | None:
         # uuid-free (no-uuid rule, rebuild byte-equality), so the shape is
         # swapped to the referenced file's library path (PLAN §22). Same
         # trick for obj_ref -> the object's name path (PLAN §30).
-        fids = list({i for caps in caps_by.values() for c in caps
-                     for i in refs.collect_file_ids(c.get("payload") or {})})
-        fpaths = {}
-        if fids:
-            cur.execute("SELECT id::text AS id, path FROM files WHERE id::text = ANY(%s)",
-                        (fids,))
-            fpaths = {r["id"]: r["path"] for r in cur.fetchall()}
-        oids = list({i for caps in caps_by.values() for c in caps
-                     for i in refs.collect_obj_ids(c.get("payload") or {})})
-        opaths = {}
-        if oids:
-            cur.execute(
-                """SELECT id::text AS id, name AS path FROM tabs
-                    WHERE id::text = ANY(%s)
-                   UNION ALL
-                   SELECT s.id::text, t.name || '/' || s.name
-                     FROM subtabs s JOIN tabs t ON t.id = s.tab_id
-                    WHERE s.id::text = ANY(%s)
-                   UNION ALL
-                   SELECT a.id::text, t.name || '/' || s.name || '/' || a.name
-                     FROM assets a
-                     JOIN subtabs s ON s.id = a.subtab_id
-                     JOIN tabs t ON t.id = s.tab_id
-                    WHERE a.id::text = ANY(%s)""", (oids, oids, oids))
-            opaths = {r["id"]: r["path"] for r in cur.fetchall()}
+        fids = {i for caps in caps_by.values() for c in caps
+                for i in refs.collect_file_ids(c.get("payload") or {})}
+        fpaths = _file_paths(cur, fids)
+        oids = {i for caps in caps_by.values() for c in caps
+                for i in refs.collect_obj_ids(c.get("payload") or {})}
+        opaths = _obj_paths(cur, oids)
         for caps in caps_by.values():
             for c in caps:
                 c["payload"] = refs.ids_to_paths(c["payload"], fpaths)

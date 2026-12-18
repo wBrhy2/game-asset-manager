@@ -80,6 +80,32 @@ function confirmDialog(text, onYes, yesLabel = "Delete") {
     });
 }
 
+/* Typed-confirmation dialog (PLAN §36/§59): onConfirm(value) runs the retried
+   request; a thrown error stays in the dialog so the server's field errors
+   (a mismatched name) are visible. */
+function typedConfirmDialog({title, message, confirmValue, actionLabel},
+                            onConfirm) {
+  modal(`<h3>${esc(title)}</h3>
+    <p class="error">${esc(message)}</p>
+    <p class="dim">Type <b>${esc(confirmValue)}</b> exactly to continue.</p>
+    <input id="pd-name" placeholder="${escAttr(confirmValue)}" autocomplete="off"><br>
+    <p class="error" id="pd-err"></p>
+    <div class="row"><button class="danger" id="pd-go">${esc(actionLabel)}</button>
+    <button class="ghost" id="pd-cancel">Cancel</button></div>`, mm => {
+      $("#pd-cancel", mm).onclick = closeModal;
+      $("#pd-go", mm).onclick = async () => {
+        try {
+          await onConfirm($("#pd-name", mm).value);
+          closeModal();
+        } catch (err) {
+          const fe = err.fieldErrors?.();
+          $("#pd-err", mm).textContent =
+            fe ? fe.map(e => e.message).join("; ") : err.message;
+        }
+      };
+    });
+}
+
 function flash(el, msg, isError = false) {
   el.textContent = msg;
   el.classList.toggle("error", isError);
@@ -215,7 +241,7 @@ function showScreen(name) {
   $all(".screen").forEach(s => s.classList.toggle("hidden", s.id !== "screen-" + S.screen));
   $all(".screen-btn").forEach(b => b.classList.toggle("active", b.dataset.screen === S.screen));
   $("#utilities-btn")?.classList.toggle("active",
-    ["capabilities", "values", "links", "export", "settings", "jobs"]
+    ["capabilities", "values", "links", "export", "settings", "jobs", "codes"]
       .includes(S.screen));
   if (S.screen !== "tabs" && window.SCREENS[S.screen])
     window.SCREENS[S.screen].render($("#screen-" + S.screen));
@@ -233,6 +259,46 @@ function subMeter(sid) {
   const c = S.counts.subtabs[sid] || { total: 0, done_px: 0, total_px: 0 };
   const pct = c.total_px ? Math.round(100 * c.done_px / c.total_px) : (c.total ? 0 : 0);
   return `<span class="meter" title="${c.with_final}/${c.total} finals · ${pct}% px"><i style="width:${pct}%"></i></span>`;
+}
+
+/* One full tab per arrow tap: arrows span the tab height and step the strip
+   to the next tab boundary, not a fixed pixel page. Shared with the codes
+   key strip (itemSel names its chips). Arrows hide when everything fits. */
+function wireTabScroll(nav, prev, next, itemSel = ".tab-wrap") {
+  if (!nav || !prev || !next) return;
+  const offsets = () => {
+    const base = nav.getBoundingClientRect().left - nav.scrollLeft;
+    return [...nav.querySelectorAll(itemSel)]
+      .map(k => Math.round(k.getBoundingClientRect().left - base));
+  };
+  const update = () => {
+    const over = nav.scrollWidth > nav.clientWidth + 1;
+    prev.classList.toggle("hidden", !over);
+    next.classList.toggle("hidden", !over);
+    prev.disabled = nav.scrollLeft <= 1;
+    next.disabled = nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 1;
+  };
+  const step = dir => {
+    const offs = offsets();
+    const left = nav.scrollLeft;
+    if (dir > 0) {
+      const target = offs.find(o => o > left + 2);
+      return target === undefined ? 0 : target - left;
+    }
+    const before = offs.filter(o => o < left - 2);
+    return before.length ? before[before.length - 1] - left : -left;
+  };
+  prev.onclick = () => nav.scrollBy({ left: step(-1), behavior: "smooth" });
+  next.onclick = () => nav.scrollBy({ left: step(1), behavior: "smooth" });
+  nav.onscroll = update;
+  // renderNav can run while the shell is still hidden (zero layout), so the
+  // overflow check also re-runs whenever the strip's box changes.
+  if (typeof ResizeObserver !== "undefined") {
+    nav._arrowObserver?.disconnect();
+    nav._arrowObserver = new ResizeObserver(update);
+    nav._arrowObserver.observe(nav);
+  }
+  update();
 }
 
 function renderNav() {
@@ -271,6 +337,7 @@ function renderNav() {
   $("#new-subtab-btn")?.classList.toggle("hidden", !S.tabId || !editable || !can("library.write"));
   $all("#no-subtabs .plus").forEach(b => b.classList.toggle("hidden", !editable || !can("library.write")));
   renderSubNav();
+  wireTabScroll(nav, $("#tab-prev"), $("#tab-next"));
 }
 
 function renderSubNav() {
@@ -481,17 +548,37 @@ function tabMenu(tab) {
 
 function tabDeleteDialog(tab, onDone) {
   // PLAN §36: empty tabs delete with a plain click confirm - no name typing.
+  // §59: a spawn pool entry targeting the tab adds the typed step.
+  const done = async () => {
+    if (window.GAMCaps) window.GAMCaps.invalidate();
+    await loadTabs();
+    if (onDone) onDone();
+  };
   confirmDialog(`Delete empty tab <b>${esc(tab.name)}</b>? The folder moves
     to <code>library/.deleted/</code>.`, async () => {
     try {
       await jget(`/api/tabs/${tab.id}`, "DELETE");
-      if (window.GAMCaps) window.GAMCaps.invalidate();
-      await loadTabs();
-      if (onDone) onDone();
+      await done();
     } catch (err) {
-      alert(err.message);
+      const d = err.detail;
+      if (d && d.needs_confirmation) {
+        typedConfirmDialog({
+          title: `Drop spawn entries for "${tab.name}"?`,
+          message: spawnRefMessage(d),
+          confirmValue: d.confirm_value || tab.name,
+          actionLabel: "Drop entries & delete",
+        }, async value => {
+          await jget(`/api/tabs/${tab.id}`, "DELETE", {confirm: value});
+          await done();
+        });
+      } else alert(err.message);
     }
   });
+}
+
+function spawnRefMessage(d) {
+  const list = (d.spawns || []).map(s => `${s.plan} · ${s.tag}`).join(", ");
+  return `${d.message}${list ? `: ${list}` : ""}`;
 }
 
 function subtabDeleteFlow(tab, sub, onDone) {
@@ -515,11 +602,14 @@ function subtabDeleteFlow(tab, sub, onDone) {
       const d = err.detail;
       if (d && d.needs_confirmation) {
         // PLAN §36: the purge second step demands the subtab name typed.
+        // §59: spawn pool entries are listed and dropped with it.
+        const cval = d.confirm_value || sub.name;
+        const refs = (d.spawns || []).map(s => `${s.plan} · ${s.tag}`).join(", ");
         modal(`<h3>Purge "${esc(sub.name)}"?</h3>
-          <p class="error">${esc(d.message)}</p>
+          <p class="error">${esc(d.message)}${refs ? `: ${esc(refs)}` : ""}</p>
           <p class="dim">This cannot be undone from the app. Type the
              subtab name exactly to continue.</p>
-          <input id="pd-name" placeholder="${escAttr(sub.name)}" autocomplete="off"><br>
+          <input id="pd-name" placeholder="${escAttr(cval)}" autocomplete="off"><br>
           <p class="error" id="pd-err"></p>
           <div class="row"><button class="danger" id="pd-go">${mode === "reassign" ? "Move & purge entries" : "Purge for good"}</button>
           <button class="ghost" id="pd-cancel">Cancel</button></div>`,
@@ -715,7 +805,23 @@ function assetRow(a) {
 
   $(".a-delete", node).onclick = () => confirmDialog(
     `Delete asset <b>${esc(a.name)}</b> and move its files to <code>.deleted/</code>?`,
-    async () => { await jget(`/api/assets/${a.id}`, "DELETE"); await loadTabs(); });
+    async () => {
+      try { await jget(`/api/assets/${a.id}`, "DELETE"); await loadTabs(); }
+      catch (err) {
+        const d = err.detail;
+        if (d && d.needs_confirmation) {
+          typedConfirmDialog({
+            title: `Drop spawn entries for "${a.name}"?`,
+            message: spawnRefMessage(d),
+            confirmValue: d.confirm_value || a.name,
+            actionLabel: "Drop entries & delete",
+          }, async value => {
+            await jget(`/api/assets/${a.id}`, "DELETE", {confirm: value});
+            await loadTabs();
+          });
+        } else alert(err.message);
+      }
+    });
 
   $(".mv.up", node).onclick = () => nudge(a, -1);
   $(".mv.down", node).onclick = () => nudge(a, +1);

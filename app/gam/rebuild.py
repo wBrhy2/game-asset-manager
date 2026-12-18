@@ -558,20 +558,28 @@ class _Tx:
                         {"at": f"{at}#floorplan",
                          "reason": f"in-cell glyph '{sym}' is taken, cleared on '{name}'"})
                     sym = ""
+            sem = floorplans.pin_semantics(cat, tdef)
             if tid:
                 cur.execute("""UPDATE floorplan_object_types
                                   SET color = %s, symbol = %s, auto_wall = %s,
+                                      passable = %s, blocks_movement = %s,
+                                      blocks_sight = %s, is_door = %s,
                                       updated_at = now() WHERE id = %s""",
                             (tdef.get("color") or "#888888", sym,
-                             bool(tdef.get("auto_wall", False)), tid))
+                             bool(tdef.get("auto_wall", False)),
+                             sem["passable"], sem["blocks_movement"],
+                             sem["blocks_sight"], sem["is_door"], tid))
             else:
                 cur.execute("""INSERT INTO floorplan_object_types
                                    (category, name, color, symbol, auto_wall,
-                                    is_builtin, sort_order)
-                               VALUES (%s, %s, %s, %s, %s, %s, %s)
+                                    passable, blocks_movement, blocks_sight,
+                                    is_door, is_builtin, sort_order)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                                RETURNING id::text""",
                             (cat, name, tdef.get("color") or "#888888", sym,
                              bool(tdef.get("auto_wall", False)),
+                             sem["passable"], sem["blocks_movement"],
+                             sem["blocks_sight"], sem["is_door"],
                              bool(tdef.get("is_builtin")), tdef.get("sort_order") or 0))
                 tid = cur.fetchone()[0]
                 counts["floorplan_types_created"] += 1
@@ -691,6 +699,64 @@ class _Tx:
             if p.get("link"):
                 report.setdefault("portal_links_pending", []).append(
                     [name, p["link"], p.get("color")])
+        # spawns (§59): pre-033 mirrors carry one [x, y]; entries resolve in
+        # the final pass (adoption order, like linked assets)
+        cur.execute("DELETE FROM floorplan_spawns WHERE asset_id = %s", (asset_id,))
+        spawns = fp.get("spawns")
+        if spawns is None:
+            old = fp.get("spawn")
+            spawns = ([{"tag": "player", "x": old[0], "y": old[1]}]
+                      if isinstance(old, (list, tuple)) and len(old) == 2 else [])
+        seen_tags: set[str] = set()
+        for i, sp in enumerate(spawns if isinstance(spawns, list) else []):
+            if not isinstance(sp, dict):
+                continue
+            tag = floorplans.normalize_label(sp.get("tag"))
+            x, y = sp.get("x"), sp.get("y")
+            trig = sp.get("trigger") if isinstance(sp.get("trigger"), dict) else {}
+            if floorplans.label_errors(tag) or tag.lower() in seen_tags \
+                    or not isinstance(x, int) or not isinstance(y, int) \
+                    or not (0 <= x < width and 0 <= y < height):
+                report["skipped"].append(
+                    {"at": f"{at}#floorplan",
+                     "reason": f"spawn {sp.get('tag')!r} skipped"})
+                continue
+            seen_tags.add(tag.lower())
+            mech = sp.get("mechanism")
+            mech = mech if isinstance(mech, dict) else {"segments": []}
+            try:
+                count = max(1, int(sp.get("count", 1)))
+                max_active = max(0, int(sp.get("max_active", 0)))
+                cooldown = max(0, int(sp.get("cooldown", 0)))
+            except (TypeError, ValueError):
+                count, max_active, cooldown = 1, 0, 0
+            cur.execute(
+                """INSERT INTO floorplan_spawns
+                       (asset_id, tag, x, y, trigger_kind, trigger_key,
+                        spawn_count, max_active, cooldown_sec, mechanism,
+                        sort_order)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                   RETURNING id::text""",
+                (asset_id, tag, x, y, str(trig.get("kind") or "on_load")[:64],
+                 str(trig.get("key") or "")[:200], count, max_active, cooldown,
+                 Json(mech), i * 1000))
+            sid = cur.fetchone()[0]
+            for j, e in enumerate(sp.get("entries") or []):
+                if not isinstance(e, dict):
+                    continue
+                tgt = e.get("target") if isinstance(e.get("target"), dict) else {}
+                path = tgt.get("obj_path")
+                try:
+                    weight = max(1, int(e.get("weight", 100)))
+                except (TypeError, ValueError):
+                    weight = 100
+                if not isinstance(path, str) or not path:
+                    report["skipped"].append(
+                        {"at": f"{at}#floorplan",
+                         "reason": f"spawn entry {e!r} skipped"})
+                    continue
+                report.setdefault("spawn_entries_pending", []).append(
+                    [sid, path, weight, j * 1000])
 
 
 def rebuild_subtab(entry: dict, report: dict) -> None:
@@ -802,21 +868,20 @@ def _orphan_subtabs(scanned: set, purge: bool) -> list[dict]:
 def _repair_refs() -> int:
     """Last pass (PLAN §22 + §30): file_path and obj_path locators
     deferred by adoption order resolve once every row exists; the touched
-    subtabs re-sync their mirrors so rebuild byte-equality keeps holding."""
+    subtabs re-sync their mirrors so rebuild byte-equality keeps holding.
+    Spawn mechanisms are the second payload carrier (§59)."""
     fixed = 0
+    subs: list[str] = []
     with db.get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("""SELECT id::text, payload FROM capability_values
-                           WHERE payload::text LIKE '%"file_path"%'
-                              OR payload::text LIKE '%"obj_path"%'""")
-            rows = cur.fetchall()
-            if not rows:
-                return 0
             cur.execute("SELECT path, id::text FROM files")
             ids = dict(cur.fetchall())
             oids = _obj_id_map(cur)
+            cur.execute("""SELECT id::text, payload FROM capability_values
+                           WHERE payload::text LIKE '%"file_path"%'
+                              OR payload::text LIKE '%"obj_path"%'""")
             vids = []
-            for vid, payload in rows:
+            for vid, payload in cur.fetchall():
                 swapped = refs.paths_to_ids(payload, ids)
                 swapped = refs.obj_paths_to_ids(swapped, oids)
                 if swapped != payload:
@@ -825,15 +890,71 @@ def _repair_refs() -> int:
                                    WHERE id = %s""", (Json(swapped), vid))
                     vids.append(vid)
                     fixed += 1
-            subs = []
+            cur.execute("""SELECT id::text, mechanism FROM floorplan_spawns
+                           WHERE mechanism::text LIKE '%"file_path"%'
+                              OR mechanism::text LIKE '%"obj_path"%'""")
+            sids = []
+            for sid, mech in cur.fetchall():
+                swapped = refs.paths_to_ids(mech, ids)
+                swapped = refs.obj_paths_to_ids(swapped, oids)
+                if swapped != mech:
+                    cur.execute("""UPDATE floorplan_spawns
+                                          SET mechanism = %s::jsonb,
+                                              updated_at = now()
+                                   WHERE id = %s""", (Json(swapped), sid))
+                    sids.append(sid)
+                    fixed += 1
             if vids:
                 cur.execute("""SELECT DISTINCT a.subtab_id::text FROM assets a
                                JOIN capability_values cv ON cv.asset_id = a.id
                                WHERE cv.id::text = ANY(%s)""", (vids,))
-                subs = [r[0] for r in cur.fetchall()]
+                subs += [r[0] for r in cur.fetchall()]
+            if sids:
+                cur.execute("""SELECT DISTINCT a.subtab_id::text
+                               FROM floorplan_spawns sp
+                               JOIN assets a ON a.id = sp.asset_id
+                               WHERE sp.id::text = ANY(%s)""", (sids,))
+                subs += [r[0] for r in cur.fetchall()]
     if subs:
         manifests.sync_subtabs(subs)
     return fixed
+
+
+def _repair_spawn_entries(report: dict) -> int:
+    """Spawn pool targets deferred until every mirror is adopted: obj_path
+    depth names the kind, so each pending row resolves to exactly one FK."""
+    pending = report.pop("spawn_entries_pending", [])
+    if not pending:
+        return 0
+    made, touched = 0, []
+    with db.get_conn() as conn, conn.cursor() as cur:
+        omap = _obj_id_map(cur)
+        for sid, path, weight, sort in pending:
+            oid = omap.get(path)
+            if not oid:
+                report.setdefault("spawn_targets_unresolved", []).append(path)
+                continue
+            col = ("tab_id", "subtab_id", "asset_id")[min(path.count("/"), 2)]
+            cur.execute(
+                f"""INSERT INTO floorplan_spawn_entries
+                        (spawn_id, {col}, weight, sort_order)
+                    SELECT %s, %s, %s, %s
+                     WHERE NOT EXISTS (SELECT 1 FROM floorplan_spawn_entries
+                                        WHERE spawn_id = %s AND {col} = %s)""",
+                (sid, oid, weight, sort, sid, oid))
+            if cur.rowcount:
+                made += 1
+                touched.append(sid)
+        subs = []
+        if touched:
+            cur.execute("""SELECT DISTINCT a.subtab_id::text
+                           FROM floorplan_spawns sp
+                           JOIN assets a ON a.id = sp.asset_id
+                           WHERE sp.id::text = ANY(%s)""", (touched,))
+            subs = [r[0] for r in cur.fetchall()]
+    if subs:
+        manifests.sync_subtabs(subs)
+    return made
 
 
 def _repair_floorplan_links(report: dict) -> int:
@@ -951,6 +1072,7 @@ def run_rebuild(purge_orphans: bool = False, heartbeat=None) -> tuple[bool, str,
     report["refs_repaired"] = _repair_refs()
     report["floorplan_links_repaired"] = _repair_floorplan_links(report)
     report["portal_links_repaired"] = _repair_portal_links(report)
+    report["spawn_entries_repaired"] = _repair_spawn_entries(report)
     ok = not report["failures"]
     logline = (f"adopted {len(report['subtabs'])} subtab(s) "
                f"({len(report['inferred_subtabs'])} by folder inference), "

@@ -8,4 +8,5 @@ pydantic>=2.9
 python-multipart>=0.0.12
 mcp>=2.3  # built-in MCP endpoint (PLAN §9, M6)
 zeroconf>=0.132  # per-instance mDNS advertisement (PLAN §23)
+cryptography>=43  # RSA license keys for the Codes module (PLAN §61)
 pytest>=8.3

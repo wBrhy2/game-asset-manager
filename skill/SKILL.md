@@ -16,7 +16,10 @@ Connection: `GAM_USER`/`GAM_PASSWORD` (default `gam`/`gam`) seeds the first
 admin account. Agents should run under their own users (rule 9, PLAN §33).
 Port 8420.
 MCP: streamable HTTP at `/mcp`, or spawn `python -m gam.mcp_stdio --url
-http://<host>:8420/mcp`. Full docs ship inside the app: fetch
+http://<host>:8420/mcp`. `search_library` is the global search (q over
+names/labels/paths/descriptions/notes, `*` wildcard, `target` level,
+`filters=[{field,value}]` on any field of `GET /api/search/fields`).
+Full docs ship inside the app: fetch
 `http://<host>:8420/wiki/<page>.md` (public files; pages: overview,
 concepts, storage, db-schema, json-outputs, api, scripts, mcp, ops).
 
@@ -108,7 +111,25 @@ concepts, storage, db-schema, json-outputs, api, scripts, mcp, ops).
     A type's link to another asset is a real FK (`linked_asset_id`);
     exports carry the resolved name path, never the uuid. Portals are named
     markers paired 1:1 (`link_floorplan_portals`), and the pair colour is
-    stored once so both ends match.
+    stored once so both ends match. Types also carry movement data (a cell
+    `passable`, an edge `blocks_movement` / `blocks_sight` / `is_door`).
+    Spawn points are tagged rows with a trigger, a runtime envelope and a
+    weighted pool of tab/subtab/asset targets. Each carries an Event
+    `mechanism` payload validated against the Event schema. The plan's
+    spawn tags are usable as `game_var` values inside those flows.
+11. **Codes are generated in GAM, verified in the game** (PLAN §61).
+    Utilities → Keys & codes holds key types, each with a frozen gift catalog,
+    secret blocks and a ledger. MCP covers it: list_code_key_types,
+    create_code_key_type, list_code_gifts, create_code_gift,
+    add_code_secrets, generate_code_secrets, issue_codes, verify_code,
+    list_issued_codes, burn_code, import_codes, delete_issued_code. The
+    export ships `codes/<key_type>.json` plus `godot/gam_codes.gd`
+    (verifier and a redeem UI with code entry and license file upload).
+    Never embed a private key in a game: toy_ecc and rsa_file exports
+    carry public material only. Symmetric secrets DO ship, and toy_ecc
+    rides a deliberately small curve. The first two tiers are friction
+    against cheating, not security. Only rsa_file holds against a
+    motivated forger.
 
 ## Task recipes (REST forms; MCP tools in parentheses)
 
@@ -142,8 +163,17 @@ concepts, storage, db-schema, json-outputs, api, scripts, mcp, ops).
 - Map a floorplan: create a `floorplan` subtab, then read/save
   `/api/assets/{id}/floorplan` (`get_floorplan` / `save_floorplan`).
   Reuse the global object library and union a palette's type ids into
-  `type_ids` to apply it. Export writes the plan JSON plus ONE generic
-  `gam_floorplan.gd` importer.
+  `type_ids` to apply it. Export writes the plan JSON, and every export
+  ships the loaders under `godot/` (`gam_floorplan.gd`'s `build()` draws
+  exported art by default, factories override). The optional
+  `godot-addon/` package wraps them with a `GamMap` node and
+  `GamRuntime`.
+- Issue codes: create a key type (`create_code_key_type`), add gifts
+  (`create_code_gift`) and secret blocks (`add_code_secrets` or
+  `generate_code_secrets`), then `POST /api/codes/key-types/{id}/issue
+  {gift_id, count, valid_days?}` (`issue_codes`). Check one with the verify
+  route (`verify_code`), read the ledger with `list_issued_codes`, and
+  adopt old codes with `import_codes` (plain lines or CSV).
 - Consume output: see [manifest-schema.md](manifest-schema.md) for every
   output file, including building Godot `SpriteFrames` from
   `animations.json`.

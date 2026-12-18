@@ -9,7 +9,7 @@ code.
 | `null` | data only (the table shows `output_kind`) | - |
 | `godot` | headless Godot 4.7 GDScript | `godot_render` |
 | `python` | container Python 3.12 + Pillow | `python_render` |
-| `pil` | reserved-dead (kept for the CHECK) | - |
+| `pil` | reserved, unusable (kept for the CHECK) | - |
 
 Eligibility keys on the `runner` column (not the builtin), so any
 user-defined type runs on either engine. `output_kind` is `image` for
@@ -124,7 +124,7 @@ integrity. Repair by editing the payload.
 
 ## Failure isolation
 
-Poison scripts fail alone. Each script is its own job:
+A broken script fails alone. Each script is its own job:
 `FOR UPDATE SKIP LOCKED` claim, 5-minute stale-claim expiry, heartbeat
 while the subprocess runs, attempt counter, cooperative cancel
 (`cancel_requested`), full stdout/stderr tail in `jobs.log`. A crashing

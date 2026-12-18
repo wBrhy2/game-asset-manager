@@ -10,6 +10,7 @@ Output layout:
   text/<tab>/<sub>/<name>.json       text bodies + blank-subtab entries +
                                      owned field payloads (any kind)
   animations.json                    approved strips+clips registry
+  godot/gam_<name>.gd                shipped loader scripts (emit_godot_*)
   db-dump.json                       optional full relational dump
   manifest.json                      machine record of the run
 """
@@ -26,12 +27,16 @@ from pathlib import Path
 from PIL import Image
 
 from . import config, db, fsstore, refs, validation
+from . import codes
 
 MANIFEST_VERSION = 1
 DEFAULT_OPTIONS = {
     "resize": True, "resample": "nearest",
     "include_refs": False, "include_previews": False,
     "emit_text": True, "emit_animations": True, "emit_floorplans": True,
+    "emit_godot_animations": True, "emit_godot_text": True,
+    "emit_godot_events": True, "emit_godot_floorplan": True,
+    "emit_codes": True, "emit_godot_codes": True,
     "emit_db_dump": False, "strict_finals": False, "prune": False,
     "respect_hand_edits": True,
 }
@@ -78,13 +83,14 @@ def _floorplan_scope(cur, ids: list) -> dict:
                         "default_edge_id": r["default_edge_id"],
                         "default_edge": r["default_edge"], "types": [],
                         "cells": [], "edges": [], "placements": [],
-                        "portals": []}
+                        "portals": [], "spawns": []}
            for r in cur.fetchall()}
     if not out:
         return out
     cur.execute(
         """SELECT fat.asset_id::text AS asset, t.id::text AS type_id,
                   t.category, t.name, t.color, t.symbol, t.auto_wall,
+                  t.passable, t.blocks_movement, t.blocks_sight, t.is_door,
                   dt.name AS default_edge, t.linked_asset_id::text AS linked
            FROM floorplan_asset_types fat
            JOIN floorplan_object_types t ON t.id = fat.type_id
@@ -136,6 +142,33 @@ def _floorplan_scope(cur, ids: list) -> dict:
             "partner": ({"name": r["partner"], "tab": r["ptab"],
                          "subtab": r["psub"], "asset": r["passet"]}
                         if r["partner"] else None)})
+    cur.execute(
+        """SELECT id::text, asset_id::text, tag, x, y, trigger_kind,
+                  trigger_key, spawn_count, max_active, cooldown_sec, mechanism
+           FROM floorplan_spawns WHERE asset_id = ANY(%s::uuid[])
+           ORDER BY asset_id, sort_order, lower(tag)""", (ids,))
+    by_spawn = {}
+    for r in cur.fetchall():
+        sp = {"id": r["id"], "tag": r["tag"], "x": r["x"], "y": r["y"],
+              "trigger": {"kind": r["trigger_kind"], "key": r["trigger_key"]},
+              "count": r["spawn_count"], "max_active": r["max_active"],
+              "cooldown": r["cooldown_sec"],
+              "mechanism": r["mechanism"] or {}, "entries": []}
+        out[r["asset_id"]]["spawns"].append(sp)
+        by_spawn[r["id"]] = sp
+    if by_spawn:
+        cur.execute(
+            """SELECT spawn_id::text, weight, tab_id::text, subtab_id::text,
+                      asset_id::text
+               FROM floorplan_spawn_entries
+               WHERE spawn_id::text = ANY(%s)
+               ORDER BY sort_order, id""", (list(by_spawn),))
+        for r in cur.fetchall():
+            kind = "tab" if r["tab_id"] else ("subtab" if r["subtab_id"] else "asset")
+            by_spawn[r["spawn_id"]]["entries"].append(
+                {"kind": kind,
+                 "id": r["tab_id"] or r["subtab_id"] or r["asset_id"],
+                 "weight": r["weight"]})
     return out
 
 
@@ -274,6 +307,10 @@ def build_plan(scope: dict, options: dict) -> tuple[dict, list, list]:
     if opts["emit_floorplans"]:
         for name, data in build_floorplans(tabs, opts).items():
             reg_bytes[name] = data
+    for name, data in build_codes(opts).items():
+        reg_bytes[name] = data
+    for name, data in build_loaders(opts).items():
+        reg_bytes[name] = data
     if opts["emit_db_dump"]:
         reg_bytes["db-dump.json"] = dump_db()
     for name, data in reg_bytes.items():
@@ -337,7 +374,7 @@ def build_animations(tabs) -> bytes:
     return json.dumps(out, indent=2, sort_keys=True).encode()
 
 
-def _fref_locators(tabs, opts: dict) -> dict:
+def _fref_locators(tabs, opts: dict, extra_ids=()) -> dict:
     """file_id -> game-readable locator (PLAN §22): the typed names are the
     identity a game consumes, 'file' is the export-tree path when the
     referenced row is (or would be) part of the output set."""
@@ -363,7 +400,7 @@ def _fref_locators(tabs, opts: dict) -> dict:
     # refs may point at art OUTSIDE the export scope: resolve names anyway
     needed = {i for t in tabs for s in t["subtabs"].values() for a in s["assets"]
               for c in a.get("caps") or []
-              for i in refs.collect_file_ids(c["payload"] or {})}
+              for i in refs.collect_file_ids(c["payload"] or {})} | set(extra_ids)
     rest = [i for i in needed if i not in locs]
     if rest:
         with db.get_conn() as conn, conn.cursor() as cur:
@@ -450,7 +487,65 @@ def _asset_locators(tabs) -> dict:
     return out
 
 
-IMPORTER_PATH = Path(__file__).resolve().parent / "floorplan_importer.gd"
+LOADER_DIR = Path(__file__).resolve().parent
+# option -> (export path, source file in app/gam/). The shipped loaders
+# are plain copies of these sources: nothing is generated or templated.
+# app/gam/gam_floorplan.gd is the floorplan source of truth; the legacy
+# floorplans/gam_floorplan.gd copy (written with the plan JSON) loses its
+# class_name line so the global class only ever registers from godot/.
+GODOT_LOADERS = {
+    "emit_godot_animations": ("godot/gam_animations.gd", "gam_animations.gd"),
+    "emit_godot_text": ("godot/gam_text.gd", "gam_text.gd"),
+    "emit_godot_events": ("godot/gam_events.gd", "gam_events.gd"),
+    "emit_godot_floorplan": ("godot/gam_floorplan.gd", "gam_floorplan.gd"),
+    "emit_godot_codes": ("godot/gam_codes.gd", "gam_codes.gd"),
+}
+
+
+def loader_bytes(src: str, strip_class: bool = False) -> bytes:
+    """Shipped loader source, optionally without its class_name line."""
+    data = (LOADER_DIR / src).read_bytes()
+    if strip_class:
+        data = b"\n".join(
+            ln for ln in data.split(b"\n") if not ln.startswith(b"class_name "))
+    return data
+
+
+def build_loaders(opts: dict) -> dict[str, bytes]:
+    out: dict[str, bytes] = {}
+    for opt, (path, src) in GODOT_LOADERS.items():
+        if opts[opt]:
+            out[path] = loader_bytes(src)
+    return out
+
+
+def build_codes(opts: dict) -> dict[str, bytes]:
+    """Per-key-type Godot config files (PLAN §61): the gift catalog plus the
+    verification material. Private material never ships - except symmetric
+    secrets, which the verifier needs by design (speed bump), and RSA/ECC
+    public keys only."""
+    if not opts.get("emit_codes"):
+        return {}
+    out: dict[str, bytes] = {}
+    with db.get_conn() as conn, db.dict_cursor(conn) as cur:
+        cur.execute("""SELECT id, name, scheme, epoch FROM code_key_types
+                       ORDER BY lower(name)""")
+        types = [dict(r) for r in cur.fetchall()]
+        for key in types:
+            cur.execute("""SELECT index, label, kind, value, retired
+                           FROM code_gifts WHERE key_type_id = %s
+                           ORDER BY index""", (key["id"],))
+            gifts = [dict(r) for r in cur.fetchall()]
+            cur.execute("""SELECT material, public_key, active FROM code_secrets
+                           WHERE key_type_id = %s ORDER BY created_at""",
+                        (key["id"],))
+            secret_rows = [dict(r) for r in cur.fetchall()]
+            if not gifts or not any(s["active"] for s in secret_rows):
+                continue      # nothing redeemable: write no file
+            cfg = codes.godot_config(key, gifts, secret_rows)
+            out[f"codes/{key['name']}.json"] = json.dumps(
+                cfg, indent=2, sort_keys=True).encode()
+    return out
 
 
 def _rows_rle(cells: list) -> list:
@@ -471,13 +566,32 @@ def _rows_rle(cells: list) -> list:
 
 
 def build_floorplans(tabs, opts: dict | None = None) -> dict[str, bytes]:
-    """Per-plan JSON plus the ONE generic importer (PLAN §47). No static
+    """Per-plan JSON plus the ONE generic importer (PLAN §47/§59). No static
     layout code is ever generated: the GDScript reads the JSON at runtime."""
     plans = [(t, s, a) for t in tabs for s in t["subtabs"].values()
              for a in s["assets"] if a.get("floorplan")]
     if not plans:
         return {}
     locs = _asset_locators(tabs)
+    olocs = _obj_locators()
+    mechs = [sp["mechanism"] for _t, _s, a in plans
+             for sp in a["floorplan"]["spawns"]]
+    flocs = _fref_locators(tabs, opts or {},
+                           extra_ids={i for m in mechs
+                                      for i in refs.collect_file_ids(m)})
+    # group members for spawn pools: tab/subtab id -> asset locators
+    groups: dict[str, list] = {}
+    with db.get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """SELECT t.id::text, t.name, s.id::text, s.name, a.id::text, a.name
+               FROM tabs t JOIN subtabs s ON s.tab_id = t.id
+               JOIN assets a ON a.subtab_id = s.id
+               ORDER BY t.name, s.sort_order, a.sort_order""")
+        for tid, tn, sid, sn, aid, an in cur.fetchall():
+            rec = {"ref": f"{tn}/{sn}/{an}",
+                   "file": locs.get(aid, {}).get("file")}
+            groups.setdefault(tid, []).append(rec)
+            groups.setdefault(sid, []).append(rec)
     out: dict[str, bytes] = {}
     for t, s, a in plans:
         fp = a["floorplan"]
@@ -488,14 +602,42 @@ def build_floorplans(tabs, opts: dict | None = None) -> dict[str, bytes]:
             if tp["category"] == "cell":
                 rec["auto_wall"] = tp["auto_wall"]
                 rec["default_edge"] = tp["default_edge"]
+                rec["passable"] = tp["passable"]
+            elif tp["category"] == "edge":
+                rec["blocks_movement"] = tp["blocks_movement"]
+                rec["blocks_sight"] = tp["blocks_sight"]
+                rec["is_door"] = tp["is_door"]
             elif tp["category"] == "overlay":
                 rec["symbol"] = tp["symbol"]
             types.setdefault(tp["category"], {})[tp["name"]] = rec
+        spawns = []
+        for sp in fp["spawns"]:
+            total = sum(e["weight"] for e in sp["entries"]) or 1
+            entries = []
+            for e in sp["entries"]:
+                ent = {"target": olocs.get(e["id"]) or {"ref": None, "kind": None},
+                       "weight": e["weight"],
+                       "chance": round(e["weight"] * 100.0 / total, 2)}
+                if e["kind"] != "asset":
+                    ent["members"] = groups.get(e["id"], [])
+                entries.append(ent)
+            spawns.append({
+                "tag": sp["tag"], "cell": [sp["x"], sp["y"]],
+                "trigger": sp["trigger"], "count": sp["count"],
+                "max_active": sp["max_active"], "cooldown": sp["cooldown"],
+                "mechanism": refs.obj_ids_to_objects(
+                    refs.ids_to_objects(sp["mechanism"], flocs), olocs),
+                "entries": entries})
+        player = next((sp for sp in fp["spawns"]
+                       if sp["tag"].strip().lower() == "player"), None)
         doc = {
-            "format": "gam-floorplan/1",
+            "format": "gam-floorplan/3",
             "name": a["name"],
             "width": fp["width"], "height": fp["height"],
             "default_edge": fp["default_edge"],
+            # compat: v2 loaders read one player spawn. v3 data is "spawns".
+            "spawn": ([player["x"], player["y"]] if player else None),
+            "spawns": spawns,
             "types": types,
             "rows": _rows_rle(fp["cells"]),
             "edges": fp["edges"],
@@ -509,7 +651,8 @@ def build_floorplans(tabs, opts: dict | None = None) -> dict[str, bytes]:
         }
         path = f"floorplans/{t['name']}/{s['name']}/{a['name']}.json"
         out[path] = json.dumps(doc, indent=2, sort_keys=True).encode()
-    out["floorplans/gam_floorplan.gd"] = IMPORTER_PATH.read_bytes()
+    out["floorplans/gam_floorplan.gd"] = loader_bytes("gam_floorplan.gd",
+                                                      strip_class=True)
     return out
 
 
@@ -521,7 +664,10 @@ def dump_db() -> bytes:
               "user_tab_access", "floorplans", "floorplan_object_types",
               "floorplan_palettes", "floorplan_palette_types",
               "floorplan_asset_types", "floorplan_cells", "floorplan_edges",
-              "floorplan_placements"]
+              "floorplan_placements", "floorplan_spawns",
+              "floorplan_spawn_entries",
+              "code_key_types", "code_gifts", "code_secrets", "code_batches",
+              "code_issues"]
     data = {"_dumped_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
     with db.get_conn() as conn, db.dict_cursor(conn) as cur:
         for tb in tables:
@@ -585,7 +731,8 @@ def _disk_output_paths(out_root: Path) -> set[str]:
     staging), so prune can find stale files even when an older manifest lost
     sight of them."""
     found: set[str] = set()
-    for bucket in ("assets", "refs", "previews", "text", "floorplans"):
+    for bucket in ("assets", "refs", "previews", "text", "floorplans", "godot",
+                   "codes"):
         base = out_root / bucket
         if not base.is_dir():
             continue

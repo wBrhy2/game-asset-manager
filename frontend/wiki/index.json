@@ -14,7 +14,8 @@
     {"slug": "mcp",          "file": "mcp.md",          "title": "MCP protocol"}
   ]},
   {"group": "Operations", "pages": [
-    {"slug": "ops",          "file": "ops.md",          "title": "Running & ops"}
+    {"slug": "ops",          "file": "ops.md",          "title": "Running & ops"},
+    {"slug": "codes",        "file": "codes.md",        "title": "Redeemable codes"}
   ]},
   {"group": "About", "pages": [
     {"slug": "license",      "file": "license.md",      "title": "License"},

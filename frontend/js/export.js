@@ -5,17 +5,35 @@ window.GAMExport = (() => {
   let lastPreview = null;
   let poll = null;
 
+  const OPT_KEY = "gam-export-opts";
+  // [key, label, default]  (defaults mirror exporter.DEFAULT_OPTIONS)
   const OPT_DEFS = [
-    ["resize", "resize finals to typed target size"],
-    ["include_refs", "copy reference art"],
-    ["include_previews", "copy generated previews"],
-    ["emit_text", "emit text/*.json (bodies + entries)"],
-    ["emit_animations", "emit animations.json (approved only)"],
-    ["emit_db_dump", "emit db-dump.json (full relational dump)"],
-    ["strict_finals", "block export when any image asset lacks a final"],
-    ["prune", "move stale output files (gone from the library) to archive"],
-    ["respect_hand_edits", "don't overwrite files hand-edited in output/ (report conflicts)"],
+    ["resize", "resize finals to typed target size", true],
+    ["include_refs", "copy reference art", false],
+    ["include_previews", "copy generated previews", false],
+    ["emit_text", "emit text/*.json (bodies + entries)", true],
+    ["emit_animations", "emit animations.json (approved only)", true],
+    ["emit_floorplans", "emit floorplans JSON (cell maps)", true],
+    ["emit_godot_animations", "ship godot/gam_animations.gd (SpriteFrames loader)", true],
+    ["emit_godot_text", "ship godot/gam_text.gd (text record loader)", true],
+    ["emit_godot_events", "ship godot/gam_events.gd (event flow helpers)", true],
+    ["emit_godot_floorplan", "ship godot/gam_floorplan.gd (plan importer)", true],
+    ["emit_codes", "emit codes/*.json (key catalogs + verifier material)", true],
+    ["emit_godot_codes", "ship godot/gam_codes.gd (code verifier + redeem UI)", true],
+    ["emit_db_dump", "emit db-dump.json (full relational dump)", false],
+    ["strict_finals", "block export when any image asset lacks a final", false],
+    ["prune", "move stale output files (gone from the library) to archive", false],
+    ["respect_hand_edits", "don't overwrite files hand-edited in output/ (report conflicts)", true],
   ];
+
+  // Option checkboxes hold their value across renders (like the theme).
+  let optState = {};
+  try { optState = JSON.parse(localStorage.getItem(OPT_KEY) || "{}"); }
+  catch (e) { optState = {}; }
+  function saveOptState() {
+    try { localStorage.setItem(OPT_KEY, JSON.stringify(optState)); }
+    catch (e) { /* private mode: state just won't persist */ }
+  }
 
   function renderScreen(container) {
     clearInterval(poll);
@@ -51,14 +69,19 @@ window.GAMExport = (() => {
         <button id="run-btn" class="disabled-when-empty" data-perm="export.run" disabled>Run export</button>
       </div></div>`);
     const opts = $("#opts", optBox);
-    for (const [key, label] of OPT_DEFS) {
+    for (const [key, label, dflt] of OPT_DEFS) {
       const perm = key === "prune" ? "export.prune"
         : key === "emit_db_dump" ? "admin.backup" : null;   // §33
+      const on = Object.prototype.hasOwnProperty.call(optState, key)
+        ? optState[key] : dflt;
       opts.appendChild(el(`<label class="opt"${perm ? ` data-perm="${perm}"` : ""}
-        ><input type="checkbox" value="${key}"
-        ${key === "resize" || key === "emit_text" || key === "emit_animations"
-          || key === "respect_hand_edits" ? "checked" : ""}> ${label}</label>`));
+        ><input type="checkbox" value="${key}" ${on ? "checked" : ""}> ${label}</label>`));
+      const cb = $("input", opts.lastChild);
+      cb.onchange = () => { optState[key] = cb.checked; saveOptState(); };
     }
+    const rs = $("#resample", optBox);
+    if (optState.resample) rs.value = optState.resample;
+    rs.onchange = () => { optState.resample = rs.value; saveOptState(); };
     container.appendChild(optBox);
     const result = el(`<div class="card hidden" id="exp-result"></div>`);
     container.appendChild(result);

@@ -38,7 +38,9 @@
   <div id="remote-banner" class="hidden" role="status"></div>
   <header id="topbar">
     <span class="brand">GAM</span>
+    <button id="tab-prev" class="tab-arrow" title="Scroll tabs left" aria-label="Scroll tabs left">◀</button>
     <nav id="tab-nav"></nav>
+    <button id="tab-next" class="tab-arrow" title="Scroll tabs right" aria-label="Scroll tabs right">▶</button>
     <button id="new-tab-btn" class="ghost plus" data-perm="library.write" title="New tab">+ tab</button>
     <span class="vsep"></span>
     <span class="util-wrap">
@@ -49,12 +51,28 @@
         <button class="screen-btn util-item" data-screen="values">Values</button>
         <button class="screen-btn util-item" data-screen="links">Links</button>
         <button class="screen-btn util-item" data-screen="reports" data-perm="report.view">Completion</button>
+        <button class="screen-btn util-item" data-screen="codes" data-perm="codes.view">Keys &amp; codes</button>
         <button class="screen-btn util-item" data-screen="export">Export</button>
         <button class="screen-btn util-item" data-screen="settings">Settings</button>
         <button class="screen-btn util-item" data-screen="jobs">Jobs</button>
       </div>
     </span>
     <button class="screen-btn" data-screen="wiki">Manual</button>
+    <span class="search-wrap" id="search-wrap">
+      <input id="search-input" type="text" placeholder="Search  /" autocomplete="off" spellcheck="false">
+      <div id="search-panel" class="card hidden" role="dialog" aria-label="Library search">
+        <div class="search-head">
+          <select id="search-target" title="what to search"></select>
+          <button id="search-add-filter" class="ghost" type="button">+ filter</button>
+          <span class="spacer"></span>
+          <button id="search-close" class="ghost" type="button" title="close (Esc)">✕</button>
+        </div>
+        <div id="search-filters" class="search-filters"></div>
+        <div id="search-results" class="search-results">
+          <span class="dim">type to search - names, descriptions, notes, any field with + filter</span>
+        </div>
+      </div>
+    </span>
     <div class="spacer"></div>
     <span id="who" class="dim" title="signed-in account"></span>
     <button id="logout-btn" class="ghost">Sign out</button>
@@ -116,6 +134,7 @@
   <main id="screen-export" class="screen hidden"></main>
   <main id="screen-settings" class="screen hidden"></main>
   <main id="screen-jobs" class="screen hidden"></main>
+  <main id="screen-codes" class="screen hidden"></main>
   <main id="screen-wiki" class="screen hidden"></main>
 </section>
 
@@ -171,9 +190,11 @@
 <script src="js/links.js"></script>
 <script src="js/reports.js"></script>
 <script src="js/export.js"></script>
+<script src="js/codes.js"></script>
 <script src="js/settings.js"></script>
 <script src="js/users.js"></script>
 <script src="js/marked.min.js"></script>
 <script src="js/wiki.js"></script>
+<script src="js/search.js"></script>
 </body>
 </html>

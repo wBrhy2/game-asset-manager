@@ -19,12 +19,14 @@ from . import (__version__, auth, config, db, floorplans, instance_display,
                worker)
 from .routers import (admin as admin_router, assets as assets_router,
                       caps as caps_router,
+                      codes as codes_router,
                       export as export_router, files as files_router,
                       floorplans as floorplans_router,
                       jobs as jobs_router, links as links_router,
                       objects as objects_router,
                       remote as remote_router,
                       reports as reports_router,
+                      search as search_router,
                       settings as settings_router,
                       subtabs as subtabs_router, tabs as tabs_router,
                       templates as templates_router, users as users_router)
@@ -84,6 +86,7 @@ app.include_router(subtabs_router.router)
 app.include_router(assets_router.router)
 app.include_router(files_router.router)
 app.include_router(objects_router.router)
+app.include_router(search_router.router)
 app.include_router(links_router.router)
 app.include_router(caps_router.router)
 app.include_router(floorplans_router.router)
@@ -94,6 +97,7 @@ app.include_router(templates_router.router)
 app.include_router(admin_router.router)
 app.include_router(remote_router.router)
 app.include_router(reports_router.router)
+app.include_router(codes_router.router)
 
 
 @app.get("/api/health")

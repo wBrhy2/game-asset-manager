@@ -17,7 +17,7 @@
 First launch needs no host setup. `init-permissions` runs the script
 baked into the image at `remote/ensure-permissions.sh` before the app
 starts, so a pasted compose file works on a fresh folder. The top data
-folders get mode `2775` (group friendly, and setgid so new entries
+folders get mode `2775` (group-writable, and setgid so new entries
 inherit the group). Below them, an ownership repair walk chowns any
 entry that does not belong to `APP_UID:APP_GID` back to the app user.
 That repairs libraries written by older builds where the app ran as
@@ -29,13 +29,14 @@ the walk on a very large library. The Postgres folder under
 1000, set `APP_UID` and `APP_GID` in the shell or a `.env` file next to
 the compose file and both the init service and the app pick them up.
 
-App start-up: waits for the DB (`GAM_DB_WAIT_S`, default 60), applies
-`app/migrations/NNN_*.sql` in order, creates `library/`, `output/`, and
-the runtime dir, starts the in-process job worker, serves the UI.
+At start-up the app waits for the DB (`GAM_DB_WAIT_S`, default 60),
+applies `app/migrations/NNN_*.sql` in order, creates `library/`,
+`output/` and the runtime dir, starts the in-process job worker and
+serves the UI.
 
 The compose file never builds. Every service on the CI image uses
-`pull_policy: always`, so one command starts and updates the stack and
-a stale cached image can never run the init service with scripts older
+`pull_policy: always`, so one command starts and updates the stack. A
+stale cached image can never run the init service with scripts older
 than the compose file. Update flow:
 
 ```bash
@@ -138,14 +139,14 @@ same credentials and the same permission checks.
 
 Capability scripts (godot/python runners) execute arbitrary
 signed-in-user code inside the container, deliberately unhardened: no
-sandbox. Treat GAM like exposing a Python terminal on this host. Plan
-'s `run.godot` / `run.python` keys decide who may execute scripts at
-all, so keep helpers and agents outside them. Never port-forward 8420. For
+sandbox. Treat GAM like exposing a Python terminal on this host. The
+`run.godot` / `run.python` keys decide who may execute scripts at all,
+so keep helpers and agents outside them. Never port-forward 8420. For
 remote access use a VPN and treat the tunnel as LAN traffic. The stack also
 ships an opt-in Tailscale sidecar that does this. See
 [Remote access](#remote-access-the-tailscale-sidecar).
 
-Within that trust zone the stack makes itself findable: a companion
+Within that trust zone the stack makes itself findable: an
 `mdns` service (same image, host networking) advertises
 **`GAM-<stack>._http._tcp` plus `gam-<stack>.local`** named after the
 compose stack it was spun up as, so a second stack under another name
@@ -154,7 +155,7 @@ gets its own address with zero config. It is on by default
 silenced with `GAM_MDNS=off` or by dropping that service. The announcer
 cannot be the app container itself: bridge-networked multicast never
 crosses to the LAN. Settings → Network shows what the instance declared.
-Note `.local` is segment-local: it will not resolve across VLANs or your
+`.local` is segment-local: it does not resolve across VLANs or your
 VPN. Windows needs Bonjour. For those cases, a LAN DNS record pointing at
 the host is deployment config, not a product feature.
 
@@ -189,8 +190,8 @@ supervisor never exits, no restart command exists anywhere in the UI.
 **Why the isolated network still works.** The sidecar is the only
 member of a dedicated `remote` network. App and db stay on the stack's
 default network. Containers that share no network cannot reach each
-other: no DNS name, no route, no IP path. That is the point. Code run
-inside the app container (capability scripts) gets no way into the
+other: no DNS name, no route, no IP path. Code run
+inside the app container (capability scripts) has no way into the
 sidecar, no `tailscaled` SOCKS proxy to abuse, and no pivot onto your
 tailnet.
 
@@ -329,16 +330,17 @@ manual `mirror-to-github` job in the `release` stage:
 3. Wait for the tag pipeline's build to pass, then click play on
    `mirror-to-github` when you want that tag public.
 
-The job is optional (`allow_failure: true`). The tag pipeline turns green as
-soon as the build passes and the publish button waits. An
-intermediate tag stays green and unpublished as long as you do not click.
+The job is optional (`allow_failure: true`). The tag pipeline turns green
+as soon as the build passes. The publish button then waits for a click.
+An intermediate tag stays green and unpublished as long as you do not click.
 Clicking is the only thing that writes to GitHub.
 
 The job refuses to push unless the tag looks like `vX.Y.Z`, equals `v` plus
 `__version__` from repo-root `__version__.py`, and sits on the tip of `main`.
 It creates a generated source-only commit as GitHub `main` and pushes that
-commit plus the release tag. Keep app source, frontend, remote, skill, shipped
-packaging, README, LICENSE, compose, requirements, version and Docker config.
+commit plus the release tag. Keep app source, frontend, godot-addon, remote,
+skill, shipped packaging, README, LICENSE, compose, requirements, version
+and Docker config.
 README images reuse `frontend/wiki/img`. Exclude screenshots, app tests,
 scripts, docs, agent instructions, planning, notes, `compose.dev.yml`, runtime
 data, caches and generated files. Future releases append without force pushes.
@@ -459,7 +461,9 @@ form (name + first value + optional description) creates one.
   directions without writing: DB rows → disk (dead links, path drift,
   size/sha with `?deep=1`) and disk → DB (strays, plus
   `manifest_missing`/`manifest_invalid`/`manifest_stale`). It also flags
-  payloads whose `file_ref` points at a deleted file (`dangling_ref`).
+  payloads whose `file_ref` points at a deleted file (`dangling_ref`) or
+  whose `obj_ref` names a deleted object (`dangling_obj_ref`), spawn
+  mechanisms included.
   The `-vN` siblings a replacement upload leaves behind are
   listed as `archives` history, never as drift. Fix mirror gaps with
   `POST /api/admin/manifests/sync-all` before rebuilding.

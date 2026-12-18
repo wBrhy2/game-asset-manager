@@ -5,7 +5,7 @@ from psycopg2.extras import Json
 from pydantic import BaseModel
 
 from .. import (approvals, auth, capschema, capxml, caphooks, db, manifests,
-                scopes, vocabs)
+                payloads, scopes, vocabs)
 from ..deps import Conflict, Invalid
 
 router = APIRouter()
@@ -102,18 +102,6 @@ def _gval(raw: str | None) -> str:
         raise Invalid([{"field": "_", "code": "required", "message": "value required"}])
     return raw
 
-
-def _vocab_lookup():
-    cache: dict[str, set[str]] = {}
-
-    def lookup(name: str) -> set[str]:
-        if name not in cache:
-            with db.get_conn() as conn, conn.cursor() as cur:
-                cur.execute("SELECT value FROM vocab_entries WHERE vocab = %s", (name,))
-                cache[name] = {r[0] for r in cur.fetchall()}
-        return cache[name]
-
-    return lookup
 
 
 def _type_rows(where: str, params: tuple) -> list[dict]:
@@ -317,7 +305,7 @@ def patch_type(type_id: str, body: TypePatch):
                     raise Conflict("a capability type with that name already exists")
                 cur.execute("SELECT cv.id, cv.label, cv.payload FROM capability_values cv WHERE type_id = %s",
                             (type_id,))
-                lookup = _vocab_lookup()
+                lookup = payloads.vocab_lookup()
                 for vid, label, payload in cur.fetchall():
                     errs = capschema.validate_payload(schema, payload, vocab_lookup=lookup)
                     if errs:
@@ -357,37 +345,6 @@ def delete_type(type_id: str):
 
 
 # ----------------------------------------------------------------- values
-def _payload_or_422(cur, type_row, payload: dict) -> dict:
-    schema, _ = type_row
-    p = capschema.apply_defaults(schema, payload)
-
-    def file_lookup(fid: str) -> bool:
-        # library-wide since PLAN §22: a file_ref may point at ANY file row;
-        # renames stay safe because the path is re-resolved from the id.
-        cur.execute("SELECT 1 FROM files WHERE id::text = %s", (fid,))
-        return cur.fetchone() is not None
-
-    def obj_lookup(oid: str) -> bool:
-        # PLAN §30: an obj_ref may point at any tab, subtab or asset row.
-        # The three probes stop at the first hit; ids are uuid PKs.
-        for tb in ("assets", "subtabs", "tabs"):
-            cur.execute(f"SELECT 1 FROM {tb} WHERE id::text = %s", (oid,))
-            if cur.fetchone():
-                return True
-        return False
-
-    errs = capschema.validate_payload(schema, p, vocab_lookup=_vocab_lookup(),
-                                      file_lookup=file_lookup,
-                                      obj_lookup=obj_lookup)
-    if errs:
-        raise Invalid(errs)
-    # PLAN §25: shape passed, now the game-var types: an amount must match
-    # the kind of the variable it moves. Kept separate from capschema so the
-    # rebuild's schema-only validate_payload call stays lenient by design.
-    var_errs = vocabs.check_var_payloads(schema, p)
-    if var_errs:
-        raise Invalid(var_errs)
-    return p
 
 
 @router.post("/api/assets/{asset_id}/capabilities/{type_id}", status_code=201)
@@ -424,7 +381,7 @@ def add_capability(asset_id: str, type_id: str, body: ValueIn, request: Request)
             elif cardinality == "many" and not label:
                 raise Invalid([{"field": "label", "code": "required",
                                 "message": "named instances need a label (clip name etc)"}])
-            payload = _payload_or_422(cur, (schema, cardinality), body.payload)
+            payload = payloads.payload_or_422(cur, schema, body.payload)
             cur.execute(
                 """SELECT COALESCE(MAX(sort_order), 0) + 1000 FROM capability_values
                    WHERE asset_id = %s""", (asset_id,))
@@ -473,7 +430,7 @@ def patch_capability(value_id: str, body: ValuePatch, request: Request):
                 raise Conflict("capability instance not found")
             asset_id, type_id, schema, tname, cur_approved = row[:5]
             if body.payload is not None:
-                payload = _payload_or_422(cur, (schema, None), body.payload)
+                payload = payloads.payload_or_422(cur, schema, body.payload)
                 try:
                     cur.execute("UPDATE capability_values SET payload = %s::jsonb, updated_at = now() WHERE id = %s",
                                 (Json(payload), value_id))
@@ -688,17 +645,9 @@ def delete_vocab(entry_id: str):
         vocab, value, builtin = row
         if builtin:
             raise Conflict("built-in values cannot be deleted")
-        cur.execute(
-            """SELECT ct.field_schema, cv.payload
-               FROM capability_types ct
-               JOIN capability_values cv ON cv.type_id = ct.id
-               WHERE ct.field_schema::text LIKE %s""",
-            (f'%"{vocab}"%',))
-        in_use = sum(vocabs.count_in(p, s, vocab, value)
-                     for s, p in cur.fetchall()
-                     if isinstance(p, dict) and vocabs.declares(s, vocab))
-        if in_use:
-            raise Conflict(f"'{value}' is in use by {in_use} field "
+        use = vocabs.usage(vocab, value)   # both payload carriers (§25/§59)
+        if use["occurrences"]:
+            raise Conflict(f"'{value}' is in use by {use['occurrences']} field "
                            f"occurrence(s) - rename it instead of deleting")
         cur.execute("DELETE FROM vocab_entries WHERE id = %s", (entry_id,))
     return {"ok": True}

@@ -234,25 +234,36 @@ def delete_subtab(subtab_id: str, request: Request,
             # assets + their entries for good (files/rows go via cascade,
             # library dirs to .deleted/). Legacy {"confirmed": true} bodies
             # read as unconfirmed (fail-safe re-409).
-            if n_assets:
+            # §59: spawn pool entries pointing at the subtab are part of the
+            # same confirmed purge (the popup lists them).
+            spawn_guard = floorplans.spawn_refs_for(cur, "subtab", subtab_id)
+            if n_assets or spawn_guard["refs"]:
                 confirm = ((body.confirm if body else "") or "").strip()
                 if not confirm:
                     what = ("the assets move to the target, but their owned "
                             "entries are purged" if mode == "reassign"
                             else "assets, entries, and file records are purged "
                                  "(library folders move to .deleted/)")
-                    raise HTTPException(status_code=409, detail={
+                    detail = {
                         "needs_confirmation": True,
                         "assets": n_assets,
                         "mode": mode,
                         "confirm_value": row["name"],
-                        "message": f"'{row['name']}' holds {n_assets} asset(s): {what}",
-                    })
+                        "message": (f"'{row['name']}' holds {n_assets} asset(s): {what}"
+                                    if n_assets else f"'{row['name']}' is targeted by spawn pools"),
+                    }
+                    if spawn_guard["refs"]:
+                        detail["spawns"] = spawn_guard["refs"]
+                        detail["message"] += (f"; {len(spawn_guard['refs'])} spawn pool "
+                                              f"entr(y/ies) point at it and are dropped too")
+                    raise HTTPException(status_code=409, detail=detail)
                 if confirm != row["name"]:
                     raise Invalid([{
                         "field": "confirm", "code": "mismatch",
                         "message": f"Type the subtab name '{row['name']}' "
                                    "exactly to purge it"}])
+            if spawn_guard["refs"]:
+                floorplans.drop_spawn_refs(cur, "subtab", subtab_id)
             if mode == "delete":
                 linked = floorplans.type_names_linking_subtab(cur, subtab_id)
                 if linked:
@@ -307,5 +318,6 @@ def delete_subtab(subtab_id: str, request: Request,
                                  f"subtab-{row['tab_name']}-{row['name']}")
     if mode == "reassign":
         manifests.sync_subtab(target)  # it absorbed the moved assets
+    manifests.sync_subtabs([s for s in spawn_guard["subtabs"] if s != subtab_id])
     return {"ok": True, "assets_deleted" if mode == "delete" else "assets_moved": n_assets,
             "library_trashed_to": str(moved_to) if moved_to else None}

@@ -201,6 +201,14 @@ def _floorplan_issues(cur, issues: list, cap: int) -> None:
              FROM floorplan_placements p
              JOIN floorplan_object_types t ON t.id = p.type_id
              LEFT JOIN floorplans f ON f.asset_id = p.asset_id
+             UNION ALL
+             SELECT sp.asset_id,
+                    CASE WHEN f.asset_id IS NULL THEN 'floorplan_no_head'
+                         WHEN sp.x >= f.width OR sp.y >= f.height
+                           THEN 'floorplan_out_of_bounds'
+                    END AS code
+             FROM floorplan_spawns sp
+             LEFT JOIN floorplans f ON f.asset_id = sp.asset_id
            )
            SELECT t.name || ' / ' || s.name || ' / ' || a.name AS at,
                   b.code, count(*) AS n
@@ -325,6 +333,26 @@ def run_check(deep: bool = False) -> dict:
                     issues.append({"code": "dangling_obj_ref",
                                    "at": f"{cv['tab']}/{cv['subtab']}/{cv['asset']}",
                                    "detail": f"obj_ref points at {oid}, "
+                                             "no such tab/subtab/asset"})
+        # spawn mechanisms are the second payload carrier (§59)
+        cur.execute(
+            """SELECT sp.mechanism, a.name AS asset, s.name AS subtab,
+                      t.name AS tab
+               FROM floorplan_spawns sp
+               JOIN assets a ON a.id = sp.asset_id
+               JOIN subtabs s ON s.id = a.subtab_id
+               JOIN tabs t ON t.id = s.tab_id""")
+        for sp in cur.fetchall():
+            at = f"{sp['tab']}/{sp['subtab']}/{sp['asset']}"
+            for fid in refs.collect_file_ids(sp["mechanism"] or {}):
+                if fid not in live:
+                    issues.append({"code": "dangling_ref", "at": at,
+                                   "detail": f"spawn mechanism file_ref points at {fid}, "
+                                             "no such file row"})
+            for oid in refs.collect_obj_ids(sp["mechanism"] or {}):
+                if oid not in live_objs:
+                    issues.append({"code": "dangling_obj_ref", "at": at,
+                                   "detail": f"spawn mechanism obj_ref points at {oid}, "
                                              "no such tab/subtab/asset"})
     # (folder, canonical-name-without-extension) of every tracked file: a
     # -vN sibling of one of these is a replacement archive, not drift (§31)
