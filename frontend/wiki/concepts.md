@@ -499,10 +499,10 @@ Utilities → Keys & codes mints the codes a game hands out. Three schemes share
 one model:
 
 - A **key type** is a family of codes. It fixes the scheme and the expiry
-  epoch, and owns a gift catalog, secret blocks and a ledger.
+  epoch, and owns a gift catalog, secrets and a ledger.
 - A **gift** is one catalog entry with a frozen index. A code carries the
   index only, and the game reads the catalog to learn the reward.
-- A **secret block** is the key material. Several can stay active at
+- A **secret** is the key material. Several can stay active at
   once, so rotation does not kill codes already out.
 - The **ledger** records every issued or imported code. Burning a code is
   bookkeeping, because the game verifies offline.

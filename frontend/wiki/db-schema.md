@@ -245,9 +245,9 @@ no manifest mirroring is involved.
 ### code_key_types
 
 `id uuid PK`, `name`, `scheme` (`symmetric` | `toy_ecc` | `rsa_file`),
-`epoch date` (the legacy expiry base, read when a secret has none),
-`default_valid_days`, `next_gift_index` (allocated once, never reused),
-`note`, timestamps. `UNIQUE (lower(name))`.
+`epoch date` (day zero for expiry bits),
+`next_gift_index` (allocated once, never reused), `note`, timestamps.
+`UNIQUE (lower(name))`.
 
 ### code_gifts
 
@@ -257,11 +257,11 @@ index only.
 
 ### code_secrets
 
-`id PK`, `key_type_id` CASCADE, `note` (why the block exists), `material`
+`id PK`, `key_type_id` CASCADE, `note` (why the secret exists), `material`
 (hex secret, ECC scalar or PEM private key), `public_key` (derived, empty
-for symmetric), `active`, `is_default`, `epoch date` (the day zero for
-short-code expiry, null reads the key type's), `created_at`,
-`UNIQUE (key_type_id, material)`. Several active blocks per type are the
+for symmetric), `active`, `is_default`, `default_valid_days` (the issue
+default when this secret signs), `created_at`,
+`UNIQUE (key_type_id, material)`. Several active secrets per type are the
 rotation story. A partial unique index keeps one default per type.
 
 ### code_batches / code_issues
@@ -378,6 +378,8 @@ Migrations are append-only.
 | 034 | redeemable codes: `code_key_types` (scheme, epoch, gift counter), `code_gifts`, `code_secrets`, `code_batches` and `code_issues` (the ledger) |
 | 035 | code secrets: `label` becomes `note`, `is_default` with a partial unique index (issue signs with the default unless `secret_id` picks another active block) |
 | 036 | per-secret expiry epoch: `code_secrets.epoch` (null reads the key type epoch, so old rows decode as before) |
+| 037 | one epoch per key type again: drops `code_secrets.epoch` (the 10-character layout spans 718 years, so a per-secret horizon has no purpose) |
+| 038 | per-secret default expiry: `code_secrets.default_valid_days` (backfilled from its key type), drops `code_key_types.default_valid_days` |
 | 035 | secret notes: `code_secrets.label` renamed to `note`, plus `is_default` (partial unique index: one default block per key type, backfilled) |
 
 ## Uniqueness & FK summary

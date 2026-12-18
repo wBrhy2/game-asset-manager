@@ -1,12 +1,12 @@
 """Redeemable code generation and verification (docs/PLAN.md §61).
 
 The generator lives in GAM; games only verify. Three schemes share one
-data model (key types own gifts, secret blocks and an issuance ledger),
+data model (key types own gifts, secrets and an issuance ledger),
 each with an honest security label:
 
-- symmetric: short typed code (8 chars, the lightspeed-compatible layout),
-  truncated HMAC-SHA256. The shared secret must ship in the game, so this
-  is a speed bump, not a wall.
+- symmetric: short typed code (10 chars), truncated HMAC-SHA256. The
+  shared secret must ship in the game, so this is a speed bump, not a
+  wall.
 - toy_ecc: short pasted code, ECDSA over a 61-bit Mersenne-field curve.
   Only the public point ships, so a reader of the game cannot mint codes;
   forging needs a discrete-log break (obscurity grade on purpose).
@@ -25,20 +25,23 @@ import hmac
 import json
 import re
 import secrets
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 
 # --------------------------------------------------------------- constants
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"   # Crockford base32
 SCHEMES = ("symmetric", "toy_ecc", "rsa_file")
 
-# symmetric layout: the lightspeed gift-code format, kept for compatibility
-SYM_CHARS = 8
-SYM_GIFT_BITS, SYM_DAY_BITS, SYM_SERIAL_BITS, SYM_MAC_BITS = 5, 10, 13, 12
+# symmetric layout: 10 Crockford base32 characters = 6 bytes = 48 bits
+# (gift 5 / day 18 / serial 13 / MAC 12). The day field counts days from the
+# key type's epoch: 262,144 days, about 718 years (PLAN §63).
+SYM_CHARS = 10
+SYM_GIFT_BITS, SYM_DAY_BITS, SYM_SERIAL_BITS, SYM_MAC_BITS = 5, 18, 13, 12
 SYM_GIFT_MAX = (1 << SYM_GIFT_BITS) - 1
 SYM_DAY_MAX = (1 << SYM_DAY_BITS) - 1
 SYM_SERIAL_MAX = (1 << SYM_SERIAL_BITS) - 1
 
 DEFAULT_EPOCH = date(2026, 1, 1)
+DEFAULT_VALID_DAYS = 2
 RSA_BITS = 2048
 
 # toy curve over GF(2^61 - 1): y^2 = x^3 + 7.
@@ -52,7 +55,7 @@ ECC_Q = 53624256071278747
 ECC_G = (248128528044177794, 1003438518696854317)
 ECC_SERIAL_MAX = (1 << 24) - 1
 
-SYM_PAYLOAD_BYTES = 5          # 40 bits
+SYM_PAYLOAD_BYTES = 6          # 48 bits
 ECC_PAYLOAD_BYTES = 6          # gift 1 + day 2 + serial 3
 ECC_SIG_BYTES = 16            # r 8 + s 8
 
@@ -68,11 +71,6 @@ def day_of(d: date, epoch: date) -> int:
 
 def date_of(day: int, epoch: date) -> date:
     return date.fromordinal(epoch.toordinal() + day)
-
-
-def horizon(epoch: date) -> date:
-    """Last expiry day a short code can carry: epoch + 1023 days."""
-    return epoch + timedelta(days=SYM_DAY_MAX)
 
 
 def normalize(text: str) -> str:
@@ -130,7 +128,7 @@ def _sym_payload(gift: int, day: int, serial: int) -> int:
     if not 1 <= gift <= SYM_GIFT_MAX:
         raise ValueError(f"gift index must be 1..{SYM_GIFT_MAX} for short codes")
     if not 0 <= day <= SYM_DAY_MAX:
-        raise ValueError("expiry day outside the 10-bit range")
+        raise ValueError("expiry day out of range")
     if not 0 <= serial <= SYM_SERIAL_MAX:
         raise ValueError("serial pool exhausted")
     return (gift << (SYM_DAY_BITS + SYM_SERIAL_BITS)) | (day << SYM_SERIAL_BITS) | serial
@@ -357,7 +355,7 @@ def secret_fingerprint(material: str) -> str:
 
 
 def generate_secret(scheme: str, note: str = "") -> dict:
-    """One fresh secret block: 32 random bytes, a toy-ECC keypair, or RSA."""
+    """One fresh secret: 32 random bytes, a toy-ECC keypair, or RSA."""
     if scheme == "symmetric":
         return {"note": note, "material": secrets.token_hex(32),
                 "public_key": "", "active": True}
@@ -376,12 +374,12 @@ def generate_secret(scheme: str, note: str = "") -> dict:
 _PEM = r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"
 
 
-def parse_secret_blocks(scheme: str, text: str) -> list[dict]:
-    """Parse pasted blocks into secret rows ({note, material, public_key,
+def parse_secrets(scheme: str, text: str) -> list[dict]:
+    """Parse pasted text into secret rows ({note, material, public_key,
     active}). Accepted forms:
     - one hex secret per line (symmetric / toy_ecc), optional `note: hex`
       prefix or a `# note` comment line above it
-    - PEM private key blocks (rsa_file)
+    - PEM private keys (rsa_file)
     - a JSON backup produced by the export button ({"secrets": [...]});
       the pre-035 `label` key still reads as the note
     Raises ValueError with a readable message on bad input.
@@ -403,16 +401,15 @@ def parse_secret_blocks(scheme: str, text: str) -> list[dict]:
                 continue
             blocks.append({"note": str(item.get("note", item.get("label", "")))[:120],
                            "material": str(item["material"]).strip(),
-                           "active": bool(item.get("active", True)),
-                           "epoch": item.get("epoch")})
-        return _finalize_blocks(scheme, blocks)
+                           "active": bool(item.get("active", True))})
+        return _finalize_secrets(scheme, blocks)
 
     blocks = []
     if scheme == "rsa_file":
         for pem in re.findall(_PEM, text, re.S):
             blocks.append({"note": "", "material": pem, "active": True})
         if not blocks and "PRIVATE KEY" in text:
-            raise ValueError("could not read the private key block")
+            raise ValueError("could not read the private key")
     else:
         note = ""
         for raw in text.splitlines():
@@ -430,10 +427,10 @@ def parse_secret_blocks(scheme: str, text: str) -> list[dict]:
                     note, line = head.strip(), tail.strip()
             blocks.append({"note": note, "material": line, "active": True})
             note = ""
-    return _finalize_blocks(scheme, blocks)
+    return _finalize_secrets(scheme, blocks)
 
 
-def _finalize_blocks(scheme: str, blocks: list[dict]) -> list[dict]:
+def _finalize_secrets(scheme: str, blocks: list[dict]) -> list[dict]:
     out = []
     for block in blocks:
         material = (block.get("material") or "").strip()
@@ -469,15 +466,13 @@ def _finalize_blocks(scheme: str, blocks: list[dict]) -> list[dict]:
                    "public_key": pub, "active": active}
         else:
             raise ValueError(f"unknown scheme {scheme!r}")
-        if block.get("epoch"):
-            row["epoch"] = str(block["epoch"])[:10]
         out.append(row)
     return out
 
 
 # ---------------------------------------------------------------- imports
 def parse_code_list(text: str) -> list[dict]:
-    """An import block. Either a CSV with a header naming columns (code,
+    """An import batch. Either a CSV with a header naming columns (code,
     gift, expires/expires_at, note, burned, serial - lightspeed's ledger.csv
     works as-is) or plain lines, first token of each being a code.
     Returns [{code, gift, expires, note, burned}]."""
@@ -516,10 +511,9 @@ def godot_config(key_type: dict, gifts: list[dict], secrets: list[dict]) -> dict
     material only. Private material never ships except the symmetric
     secrets, which the verifier needs by design (speed bump).
 
-    Version 2: every symmetric secret entry is {secret, epoch}, because
-    the expiry bits count from the epoch of the secret that signed the
-    code. The top-level epoch stays as the fallback for entries without
-    one (old rows)."""
+    Version 2 describes the 10-character layout in the symmetric section
+    (chars, payload_bytes, bit widths). The epoch is the key type's day
+    zero for the day field."""
     scheme = key_type["scheme"]
     epoch = key_type.get("epoch") or DEFAULT_EPOCH
     out = {
@@ -534,13 +528,11 @@ def godot_config(key_type: dict, gifts: list[dict], secrets: list[dict]) -> dict
     active = [s for s in secrets if s.get("active", True)]
     if scheme == "symmetric":
         out["symmetric"] = {
-            "chars": SYM_CHARS, "alphabet": ALPHABET,
+            "chars": SYM_CHARS, "payload_bytes": SYM_PAYLOAD_BYTES,
+            "alphabet": ALPHABET,
             "gift_bits": SYM_GIFT_BITS, "day_bits": SYM_DAY_BITS,
             "serial_bits": SYM_SERIAL_BITS, "mac_bits": SYM_MAC_BITS,
-            "secrets": [{"secret": s["material"],
-                         "epoch": (s["epoch"].isoformat()
-                                   if s.get("epoch") else None)}
-                        for s in active],
+            "secrets": [s["material"] for s in active],
         }
     elif scheme == "toy_ecc":
         out["toy_ecc"] = {

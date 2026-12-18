@@ -119,7 +119,7 @@ concepts, storage, db-schema, json-outputs, api, scripts, mcp, ops).
     spawn tags are usable as `game_var` values inside those flows.
 11. **Codes are generated in GAM, verified in the game** (PLAN §61).
     Utilities → Keys & codes holds key types, each with a frozen gift catalog,
-    secret blocks and a ledger. MCP covers it: list_code_key_types,
+    secrets and a ledger. MCP covers it: list_code_key_types,
     create_code_key_type, list_code_gifts, create_code_gift,
     add_code_secrets, generate_code_secrets, issue_codes, verify_code,
     list_issued_codes, burn_code, import_codes, delete_issued_code. The
@@ -169,7 +169,7 @@ concepts, storage, db-schema, json-outputs, api, scripts, mcp, ops).
   `godot-addon/` package wraps them with a `GamMap` node and
   `GamRuntime`.
 - Issue codes: create a key type (`create_code_key_type`), add gifts
-  (`create_code_gift`) and secret blocks (`add_code_secrets` or
+  (`create_code_gift`) and secrets (`add_code_secrets` or
   `generate_code_secrets`), then `POST /api/codes/key-types/{id}/issue
   {gift_id, count, valid_days?}` (`issue_codes`). Check one with the verify
   route (`verify_code`), read the ledger with `list_issued_codes`, and

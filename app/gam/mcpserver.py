@@ -92,18 +92,18 @@ Hard conventions (violations are rejected, do not fight them):
   users.manage) reports the enrollment state, nothing more. This server
   never starts, stops, or configures the tunnel.
 - Redeemable codes (PLAN §61) live under Utilities > Keys & codes: key types own a
-  gift catalog, secret blocks and an issuance ledger. list_code_key_types /
+  gift catalog, secrets and an issuance ledger. list_code_key_types /
   create_code_key_type / list_code_gifts / create_code_gift /
   add_code_secrets / generate_code_secrets / issue_codes / verify_code /
   list_issued_codes / burn_code / import_codes / delete_issued_code cover
   it. The tiers are honest: symmetric ships its shared secret, toy_ecc
   ships a public point over a deliberately small curve, and only rsa_file
   keeps a private key. Treat the first two as friction against cheating,
-  not security. Symmetric codes carry 10 expiry bits from the signing
-  secret's epoch (1024 days), so a new secret renews the horizon. The
-  generator lives here. The export ships codes/<key_type>.json plus
-  godot/gam_codes.gd (verifier + redeem UI) to the game. Access is a read
-  gate (codes.view), and secret material reads need codes.secrets.
+  not security. Symmetric codes carry 18 expiry bits from the key type's
+  epoch, about 718 years. The generator lives here. The export ships
+  codes/<key_type>.json plus godot/gam_codes.gd (verifier + redeem UI) to
+  the game. Access is a read gate (codes.view), and secret material reads
+  need codes.secrets.
 - Floorplans are their own subtab kind (PLAN §47) backed by a GLOBAL object
   library (cell | edge | overlay types, each with a colour, an optional
   linked asset and an optional glyph), named palettes as saved selections,
@@ -741,15 +741,13 @@ async def list_code_key_types(ctx: Context) -> str:
 
 
 @server.tool()
-async def create_code_key_type(ctx: Context, name: str, scheme: str,
-                               default_valid_days: int = 2) -> str:
+async def create_code_key_type(ctx: Context, name: str, scheme: str) -> str:
     """Create a code family. scheme: symmetric (short typed codes, the
     shared secret ships in the game), toy_ecc (short pasted codes, only the
     public point ships) or rsa_file (signed JSON license files). Needs
     codes.write."""
     return await _post(ctx, "/api/codes/key-types", {
-        "name": name, "scheme": scheme,
-        "default_valid_days": default_valid_days})
+        "name": name, "scheme": scheme})
 
 
 @server.tool()
@@ -776,16 +774,12 @@ async def create_code_gift(ctx: Context, key_type_id: str, label: str,
 
 
 @server.tool()
-async def add_code_secrets(ctx: Context, key_type_id: str, blocks: str,
-                           epoch: str = "") -> str:
-    """Paste secret blocks for a key type: hex lines (symmetric / toy_ecc),
+async def add_code_secrets(ctx: Context, key_type_id: str, secrets: str) -> str:
+    """Paste secrets for a key type: hex lines (symmetric / toy_ecc),
     PEM private keys (rsa_file) or a JSON backup from the export button.
-    epoch (YYYY-MM-DD) is the day zero for this key's codes, default today.
     Duplicates are skipped. Needs codes.write."""
-    body = {"blocks": blocks}
-    if epoch:
-        body["epoch"] = epoch
-    return await _post(ctx, f"/api/codes/key-types/{key_type_id}/secrets", body)
+    return await _post(ctx, f"/api/codes/key-types/{key_type_id}/secrets",
+                       {"secrets": secrets})
 
 
 @server.tool()
@@ -844,7 +838,7 @@ async def burn_code(ctx: Context, issue_id: str, burned: bool = True) -> str:
 async def import_codes(ctx: Context, key_type_id: str, text: str,
                        gift_id: str = "") -> str:
     """Adopt existing codes: plain code lines or a CSV (lightspeed's
-    ledger.csv works). Decodable rows fill gift/expiry/serial from the code
+    ledger.csv columns are accepted). Decodable rows fill gift/expiry/serial from the code
     itself when a matching secret is present; gift_id overrides the gift.
     Needs codes.write."""
     body: dict = {"text": text}

@@ -206,7 +206,7 @@ served without auth, and no data flows through them. Network posture: LAN only
 
 ### Codes
 
-Key types own gifts, secret blocks and the issuance ledger (manual:
+Key types own gifts, secrets and the issuance ledger (manual:
 [Redeemable codes](codes.md)). Reads need `codes.view`, and raw secret
 reads need `codes.secrets`.
 
@@ -218,21 +218,21 @@ keeps a private key in GAM.
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/codes/key-types` | families with `gifts`/`secrets`/`issues` counts |
-| POST | `/api/codes/key-types` | `{name, scheme, default_valid_days?, epoch?, note?}`. `scheme`: `symmetric` (8-char typed codes, HMAC secret ships), `toy_ecc` (36-char pasted codes, public point ships) or `rsa_file` (signed JSON license files). `epoch?` is the legacy expiry base for secrets without their own epoch (default `2026-01-01`). 409 on a duplicate name |
+| POST | `/api/codes/key-types` | `{name, scheme, epoch?, note?}`. `scheme`: `symmetric` (10-char typed codes, HMAC secret ships), `toy_ecc` (36-char pasted codes, public point ships) or `rsa_file` (signed JSON license files). `epoch?` is the day zero for expiry bits (default `2026-01-01`). 409 on a duplicate name |
 | GET | `/api/codes/key-types/{id}` | `{key_type, gifts, secrets (metadata only), stats}` |
-| PATCH | `/api/codes/key-types/{id}` | `{name?, default_valid_days?, note?}`. Scheme and epoch are fixed after creation |
+| PATCH | `/api/codes/key-types/{id}` | `{name?, note?}`. Scheme and epoch are fixed after creation |
 | DELETE | `/api/codes/key-types/{id}` | needs `{"confirm": "<exact name>"}`: first call 409 with the reason, a wrong name 422, the exact name deletes gifts, secrets and codes with it |
 | POST | `/api/codes/key-types/{id}/gifts` | `{label, kind?, value?}`. The index is allocated from the key type's counter and never reused |
 | PATCH | `/api/codes/gifts/{id}` | `{label?, kind?, value?, retired?}`. Retire instead of deleting once codes point at it |
 | DELETE | `/api/codes/gifts/{id}` | 409 while codes reference it |
-| GET | `/api/codes/key-types/{id}/secrets` | metadata: fingerprint, public key, active flag, default marker, note, `epoch` (null = the key type's), `horizon` (the last day a short code can expire, symmetric), signed-code count. Never the material |
-| POST | `/api/codes/key-types/{id}/secrets` | `{blocks, note?, epoch?}`: hex lines (`note: hex` allowed), PEM private keys (rsa_file) or a JSON backup (each entry restores its own epoch). `epoch` (YYYY-MM-DD) is the day zero for these blocks, default today. Duplicates are skipped, not errors. 422 on unparseable blocks |
-| POST | `/api/codes/key-types/{id}/secrets/generate` | `{count?, note?}` fresh material matching the scheme, epoch = today (needs `codes.generate`) |
-| PATCH | `/api/codes/secrets/{id}` | `{note?, active?, is_default?, epoch?}`. Setting `is_default` moves the marker off the previous default. `epoch` accepts a date or null to inherit the key type's |
+| GET | `/api/codes/key-types/{id}/secrets` | metadata: fingerprint, public key, active flag, default marker, note, `default_valid_days` (the issue default when this secret signs), signed-code count. Never the material |
+| POST | `/api/codes/key-types/{id}/secrets` | `{secrets, note?}`: hex lines (`note: hex` allowed), PEM private keys (rsa_file) or a JSON backup. Duplicates are skipped, not errors. 422 on unparseable text |
+| POST | `/api/codes/key-types/{id}/secrets/generate` | `{count?, note?}` fresh material matching the scheme (needs `codes.generate`) |
+| PATCH | `/api/codes/secrets/{id}` | `{note?, active?, is_default?, default_valid_days?}`. Setting `is_default` moves the marker off the previous default |
 | DELETE | `/api/codes/secrets/{id}` | 409 while codes were signed by it; deactivate instead |
 | GET | `/api/codes/secrets/{id}/material` | `{material, public_key, fingerprint}` (needs `codes.secrets`) |
-| GET | `/api/codes/key-types/{id}/secrets/export` | re-importable backup of every secret with material, note, epoch and the default marker (needs `codes.secrets`) |
-| POST | `/api/codes/key-types/{id}/issue` | `{gift_id, count?, valid_days?, expires_on?, note?, secret_id?, claims?}` → `{batch_id, codes[]}`. `expires_on` wins over `valid_days`, which wins over the key type default. `claims` is extra data inside rsa_file license payloads. `secret_id` defaults to the key type's default block. 409 without an active secret, 422 for a date past the signing secret's horizon (the message names it) |
+| GET | `/api/codes/key-types/{id}/secrets/export` | re-importable backup of every secret with material, note and the default marker (needs `codes.secrets`) |
+| POST | `/api/codes/key-types/{id}/issue` | `{gift_id, count?, valid_days?, expires_on?, note?, secret_id?, claims?}` → `{batch_id, codes[]}`. `expires_on` wins over `valid_days`, which wins over the signing secret's `default_valid_days`. `claims` is extra data inside rsa_file license payloads. `secret_id` defaults to the key type's default secret. 409 without an active secret, 422 past the key type's epoch horizon |
 | POST | `/api/codes/key-types/{id}/verify` | `{code}` → `{ok, scheme, gift_index, gift_label, expires_on, serial, secret_id, issued, expired, reason}` |
 | POST | `/api/codes/key-types/{id}/import` | `{text, gift_id?, expires_on?, valid_days?, note?}`. Plain code lines or CSV (`serial,code,gift,issued_at,expires_at,note,burned`), duplicates skipped, returns `{imported, skipped, errors[]}` |
 | GET | `/api/codes/issues?key_type_id=&gift_id=&burned=&imported=&q=&limit=` | the ledger |

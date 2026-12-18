@@ -732,9 +732,10 @@ One file per usable key type, written by `emit_codes`:
      "value": {"id": "sword"}}
   ],
   "symmetric": {
-    "chars": 8, "alphabet": "0123456789ABCDEFGHJKMNPQRSTVWXYZ",
-    "gift_bits": 5, "day_bits": 10, "serial_bits": 13, "mac_bits": 12,
-    "secrets": [{"secret": "<active hex secret>", "epoch": "2026-12-17"}]
+    "chars": 10, "payload_bytes": 6,
+    "alphabet": "0123456789ABCDEFGHJKMNPQRSTVWXYZ",
+    "gift_bits": 5, "day_bits": 18, "serial_bits": 13, "mac_bits": 12,
+    "secrets": ["<active hex secret>"]
   }
 }
 ```
@@ -742,12 +743,12 @@ One file per usable key type, written by `emit_codes`:
 - `gifts` omits retired entries. The `index` is the only thing a code
   carries, so the catalog is the reward list.
 - The scheme block carries verification material only. `symmetric` adds
-  the layout and every active secret. `toy_ecc` adds the curve constants
-  and the public points. `rsa_file` adds the RSA public keys.
-- `epoch` at the top is the key type's fallback. Each symmetric secret
-  entry carries its own `epoch` (null reads the fallback), and the 10
-  expiry bits cover 1024 days from it. A key type with no gifts or no
-  active secret writes no file.
+  the layout (chars, payload bytes, bit widths) and every active secret.
+  `toy_ecc` adds the curve constants and the public points. `rsa_file`
+  adds the RSA public keys.
+- `epoch` is the key type's day zero. The 18 expiry bits cover 262,144
+  days, about 718 years. A key type with no gifts or no active secret
+  writes no file.
 - The first two schemes are friction against cheating, not security. The
   symmetric secrets ship because the verifier needs them, and the toy
   curve is small on purpose. Never put a private key in a game.
@@ -759,7 +760,7 @@ schemes:
 const GamCodes = preload("res://gam/godot/gam_codes.gd")
 
 var config := GamCodes.load_key_type("gift_cards")
-var result := GamCodes.redeem(config, "ABCD-EFGH")
+var result := GamCodes.redeem(config, "ABCD-EFGH-JK")
 if result.ok:
     apply_gift(result.gift)
     GamCodes.consume(result)    # one redeem per serial on this install

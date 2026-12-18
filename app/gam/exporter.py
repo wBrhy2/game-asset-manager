@@ -536,7 +536,7 @@ def build_codes(opts: dict) -> dict[str, bytes]:
                            FROM code_gifts WHERE key_type_id = %s
                            ORDER BY index""", (key["id"],))
             gifts = [dict(r) for r in cur.fetchall()]
-            cur.execute("""SELECT material, public_key, active, epoch FROM code_secrets
+            cur.execute("""SELECT material, public_key, active FROM code_secrets
                            WHERE key_type_id = %s ORDER BY created_at""",
                         (key["id"],))
             secret_rows = [dict(r) for r in cur.fetchall()]

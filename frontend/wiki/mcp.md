@@ -47,7 +47,7 @@ XML import) stays REST/UI-only.
 | Values | `list_vocab`, `get_vocab`, `mint_vocab` (register a game var before use, with its `kind` (`int` (default) \| `string` \| `bool`) plus optional `note` and `description`), `rename_vocab` (cascades payloads + mirrors), `set_vocab_type` (re-type an unused var, 409 while in use), `set_vocab_note` / `set_vocab_description` (human comments on a value / namespace), `delete_vocab` (refuses built-ins and in-use). `list_vocab`/`get_vocab` are the unfiltered views. The Values screen's `?manageable=1` option (which hides the built-in rows of the structural namespaces `event_segment_kind` / `play_direction` / `text_format`) is a UI concern, not a tool parameter |
 | Scripts | `write_godot_script`, `run_script`, `adopt_preview`, `add_image_as_reference`, `get_job` |
 | Floorplans | `get_floorplan`, `save_floorplan` (aggregate with a revision guard), `list_floorplan_object_types`, `create_floorplan_object_type` (the global library), `list_floorplan_palettes`, `create_floorplan_palette` (saved groupings), `list_floorplan_portals` (find a partner id), `link_floorplan_portals` (1:1, same or another plan), `unlink_floorplan_portal` |
-| Codes | `list_code_key_types`, `create_code_key_type` (symmetric / toy_ecc / rsa_file), `list_code_gifts` (one key type's detail), `create_code_gift`, `add_code_secrets` (blocks or a backup), `generate_code_secrets`, `issue_codes` (custom expiry), `verify_code`, `list_issued_codes`, `burn_code`, `import_codes` (plain lines or CSV), `delete_issued_code`. The generator lives in GAM; the export ships the verifier |
+| Codes | `list_code_key_types`, `create_code_key_type` (symmetric / toy_ecc / rsa_file), `list_code_gifts` (one key type's detail), `create_code_gift`, `add_code_secrets` (secrets or a backup), `generate_code_secrets`, `issue_codes` (custom expiry), `verify_code`, `list_issued_codes`, `burn_code`, `import_codes` (plain lines or CSV), `delete_issued_code`. The generator lives in GAM; the export ships the verifier |
 | Export | `export_preview`, `export_run`, `get_manifest` (`export` record or `subtab` mirror), `get_rules` |
 | Ops | `check_integrity`, `get_remote_status` (tailscale sidecar enrollment state, needs `users.manage`) |
 
@@ -130,18 +130,18 @@ Hard conventions (violations are rejected, do not fight them):
   users.manage) reports the enrollment state, nothing more. This server
   never starts, stops, or configures the tunnel.
 - Redeemable codes live under Utilities > Keys & codes: key types own a
-  gift catalog, secret blocks and an issuance ledger. list_code_key_types /
+  gift catalog, secrets and an issuance ledger. list_code_key_types /
   create_code_key_type / list_code_gifts / create_code_gift /
   add_code_secrets / generate_code_secrets / issue_codes / verify_code /
   list_issued_codes / burn_code / import_codes / delete_issued_code cover
   it. The tiers are honest: symmetric ships its shared secret, toy_ecc
   ships a public point over a deliberately small curve, and only rsa_file
   keeps a private key. Treat the first two as friction against cheating,
-  not security. Symmetric codes carry 10 expiry bits from the signing
-  secret's epoch (1024 days), so a new secret renews the horizon. The
-  generator lives here. The export ships codes/<key_type>.json plus
-  godot/gam_codes.gd (verifier + redeem UI) to the game. Access is a read
-  gate (codes.view), and secret material reads need codes.secrets.
+  not security. Symmetric codes carry 18 expiry bits from the key type's
+  epoch, about 718 years. The generator lives here. The export ships
+  codes/<key_type>.json plus godot/gam_codes.gd (verifier + redeem UI) to
+  the game. Access is a read gate (codes.view), and secret material reads
+  need codes.secrets.
 - Floorplans are their own subtab kind backed by a GLOBAL object
   library (cell | edge | overlay types, each with a colour, an optional
   linked asset and an optional glyph), named palettes as saved selections,

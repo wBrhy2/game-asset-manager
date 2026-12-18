@@ -766,9 +766,8 @@ button[disabled] { opacity: 0.4; cursor: not-allowed; }
 .kt-counts { font-size: 12px; }
 .codes-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .codes-head h3 { margin: 0; }
-.codes-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  padding: 5px 0; border-bottom: 1px solid var(--border); }
-.codes-row:last-child { border-bottom: none; }
+.s-days { width: 72px; }
+.led-code { word-break: break-all; }
 .codes-add { margin-top: 12px; }
 .codes-add input { flex: 1 1 200px; min-width: 180px; }
 .codes-add textarea { width: 100%; font-family: monospace; }

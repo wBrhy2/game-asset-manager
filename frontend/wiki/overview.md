@@ -70,7 +70,7 @@ takes files and capabilities.
 | **Values** | the game-variable and dropdown registries: namespaces, usage counts, add (with a type: numeric / string / boolean), retype, rename (cascades into events) and delete. The curated view hides the fixed options of app-internal namespaces |
 | **Links** | the cross-object relationship map: every `obj_ref` link drawn as a filterable diagram |
 | **Completion** | approval counts and percentages by tab/subtab/type, a date range for progress over time, and optional person grouping (needs `report.view`) |
-| **Codes** | redeemable code generator: key types, gift catalogs, secret blocks, the issuance ledger and CSV import/export |
+| **Codes** | redeemable code generator: key types, gift catalogs, secrets, the issuance ledger and CSV import/export |
 | **Export** | scope + options, preflight report, diff, run history |
 | **Settings** | instance banner name, users & permissions (create accounts, tick permission boxes), greying-rule builder, bulk un-verify job, library integrity audit, rebuild from library, tab/subtab deletion, appearance (dark/light/custom theme colors), network card |
 | **Jobs** | queue monitor, log viewer, cancel, batch script render |

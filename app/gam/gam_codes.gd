@@ -18,7 +18,7 @@
 ##
 ## Minimal use:
 ##   var config := GamCodes.load_key_type("gifts")
-##   var result := GamCodes.redeem(config, "ABCD-EFGH")
+##   var result := GamCodes.redeem(config, "ABCD-EFGH-JK")
 ##   if result.ok:
 ##       apply_gift(result.gift)
 ##       GamCodes.consume(result)
@@ -88,9 +88,8 @@ static func redeem(config: Dictionary, text: String,
 	if not res["ok"]:
 		return res
 	if res.get("expires", "") != "":
-		var epoch := str(res.get("epoch", config.get("epoch", "2026-01-01")))
-		var expires := date_to_day(str(res["expires"]), epoch)
-		if is_expired(expires, epoch):
+		var expires := date_to_day(str(res["expires"]), str(config.get("epoch", "2026-01-01")))
+		if is_expired(expires, str(config.get("epoch", "2026-01-01"))):
 			return _fail("expired")
 	if used_path != "" and is_serial_used(int(res.get("serial", -1)), used_path):
 		return _fail("already redeemed")
@@ -110,7 +109,8 @@ static func _verify_symmetric(config: Dictionary, text: String) -> Dictionary:
 	var mac_bits := int(sym.get("mac_bits", 12))
 	var serial_bits := int(sym.get("serial_bits", 13))
 	var day_bits := int(sym.get("day_bits", 10))
-	var raw := _from_b32(text, 5)
+	var payload_bytes := int(sym.get("payload_bytes", 5))
+	var raw := _from_b32(text, payload_bytes)
 	if raw.is_empty():
 		return _fail("bad format")
 	var value := 0
@@ -122,21 +122,14 @@ static func _verify_symmetric(config: Dictionary, text: String) -> Dictionary:
 	var day := (payload >> serial_bits) & ((1 << day_bits) - 1)
 	var gift := payload >> (day_bits + serial_bits)
 	var ok := false
-	var epoch := ""
-	for entry in sym.get("secrets", []):
-		var hex := str(entry)
-		var entry_epoch := ""
-		if entry is Dictionary:      # v2 entries carry the secret's own epoch
-			hex = str(entry.get("secret", ""))
-			entry_epoch = str(entry.get("epoch", ""))
-		var secret := hex.hex_decode()
+	for hex in sym.get("secrets", []):
+		var secret := str(hex).hex_decode()
 		if secret.size() > 0 and mac == _hmac_bits(secret, payload, mac_bits):
 			ok = true
-			epoch = entry_epoch
 			break
 	if not ok:
 		return _fail("bad checksum")
-	return _ok(config, gift, day, serial, epoch)
+	return _ok(config, gift, day, serial)
 
 
 static func _hmac_bits(secret: PackedByteArray, payload: int, bits: int) -> int:
@@ -526,13 +519,12 @@ static func _sha256(data: PackedByteArray) -> PackedByteArray:
 	return ctx.finish()
 
 
-static func _ok(config: Dictionary, gift_index: int, day: int, serial: int,
-		epoch_override: String = "") -> Dictionary:
-	var epoch := epoch_override if epoch_override != "" else str(config.get("epoch", "2026-01-01"))
+static func _ok(config: Dictionary, gift_index: int, day: int, serial: int) -> Dictionary:
+	var epoch := str(config.get("epoch", "2026-01-01"))
 	return {"ok": true, "scheme": str(config.get("scheme", "")),
 			"gift_index": gift_index, "gift": gift_for(config, gift_index),
 			"day": day, "expires": day_to_date(day, epoch), "serial": serial,
-			"epoch": epoch, "claims": {}, "reason": ""}
+			"claims": {}, "reason": ""}
 
 
 static func _fail(reason: String) -> Dictionary:

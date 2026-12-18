@@ -1,4 +1,4 @@
-"""/api/codes: key types, gifts, secret blocks and issuance (docs/PLAN.md §61).
+"""/api/codes: key types, gifts, secrets and issuance (docs/PLAN.md §61).
 
 Key types are the families (one Godot config file each), gifts are their
 frozen-index catalogs, secrets are the HMAC keys / toy-ECC scalars / RSA
@@ -35,14 +35,12 @@ router = APIRouter()
 class KeyTypeIn(BaseModel):
     name: str
     scheme: str
-    default_valid_days: int = 2
     epoch: str | None = None
     note: str = ""
 
 
 class KeyTypePatch(BaseModel):
     name: str | None = None
-    default_valid_days: int | None = None
     note: str | None = None
 
 
@@ -64,9 +62,8 @@ class GiftPatch(BaseModel):
 
 
 class SecretsIn(BaseModel):
-    blocks: str
+    secrets: str
     note: str = ""
-    epoch: str | None = None
 
 
 class GenerateIn(BaseModel):
@@ -78,7 +75,7 @@ class SecretPatch(BaseModel):
     note: str | None = None
     active: bool | None = None
     is_default: bool | None = None
-    epoch: str | None = None
+    default_valid_days: int | None = None
 
 
 class IssueIn(BaseModel):
@@ -152,7 +149,7 @@ def _text(raw: str | None, field: str, maxlen: int) -> str:
     return value
 
 
-_KEY_SELECT = """SELECT k.id, k.name, k.scheme, k.epoch, k.default_valid_days,
+_KEY_SELECT = """SELECT k.id, k.name, k.scheme, k.epoch,
                         k.next_gift_index, k.note, k.created_at,
                         (SELECT count(*) FROM code_gifts g
                           WHERE g.key_type_id = k.id) AS gifts,
@@ -166,7 +163,6 @@ _KEY_SELECT = """SELECT k.id, k.name, k.scheme, k.epoch, k.default_valid_days,
 def _key_row(raw) -> dict:
     return {"id": str(raw["id"]), "name": raw["name"], "scheme": raw["scheme"],
             "epoch": _iso(raw["epoch"]),
-            "default_valid_days": raw["default_valid_days"],
             "note": raw["note"], "gifts": int(raw["gifts"]),
             "secrets": int(raw["secrets"]), "issues": int(raw["issues"]),
             "created_at": _iso(raw["created_at"])}
@@ -178,16 +174,12 @@ def _gift_row(raw) -> dict:
             "retired": raw["retired"], "issues": int(raw.get("issues") or 0)}
 
 
-def _secret_row(raw, key=None) -> dict:
-    epoch = raw.get("epoch")
-    horizon = None
-    if key is not None and key["scheme"] == "symmetric":
-        horizon = _iso(codes.horizon(epoch or key["epoch"]))
+def _secret_row(raw) -> dict:
     return {"id": str(raw["id"]), "note": raw["note"],
             "fingerprint": codes.secret_fingerprint(raw["material"]),
             "public_key": raw["public_key"], "active": raw["active"],
-            "is_default": raw["is_default"], "epoch": _iso(epoch),
-            "horizon": horizon,
+            "is_default": raw["is_default"],
+            "default_valid_days": raw["default_valid_days"],
             "created_at": _iso(raw["created_at"]),
             "issues": int(raw.get("issues") or 0)}
 
@@ -231,7 +223,7 @@ def _gift(cur, gid: str):
 def _secret(cur, sid: str):
     cur.execute("""SELECT s.id, s.key_type_id, s.note, s.material,
                           s.public_key, s.active, s.is_default, s.created_at,
-                          s.epoch,
+                          s.default_valid_days,
                           (SELECT count(*) FROM code_issues i
                             WHERE i.secret_id = s.id) AS issues
                    FROM code_secrets s WHERE s.id = %s""", (sid,))
@@ -243,7 +235,7 @@ def _secret(cur, sid: str):
 
 def _ensure_default(cur, kid: str):
     """Exactly one default secret whenever a key type has any: keep the
-    current one, else promote the first active block (or the oldest)."""
+    current one, else promote the first active secret (or the oldest)."""
     cur.execute("""SELECT 1 FROM code_secrets
                    WHERE key_type_id = %s AND is_default""", (kid,))
     if cur.fetchone():
@@ -256,18 +248,18 @@ def _ensure_default(cur, kid: str):
 
 
 def _active_secrets(cur, kid: str) -> list[dict]:
-    cur.execute("""SELECT id, material, public_key, epoch FROM code_secrets
+    cur.execute("""SELECT id, material, public_key FROM code_secrets
                    WHERE key_type_id = %s AND active ORDER BY created_at""", (kid,))
     return [dict(r) for r in cur.fetchall()]
 
 
 def _decode(scheme: str, secrets: list[dict], text: str) -> dict:
-    """Try every secret/public key. {ok, gift, day, serial, secret_id, epoch}."""
+    """Try every secret/public key. {ok, gift, day, serial, secret_id}."""
     if scheme == "symmetric":
         for s in secrets:
             res = codes.parse_symmetric(bytes.fromhex(s["material"]), text)
             if res.get("ok"):
-                return {**res, "secret_id": str(s["id"]), "epoch": s.get("epoch")}
+                return {**res, "secret_id": str(s["id"])}
         return {"ok": False}
     if scheme == "toy_ecc":
         for s in secrets:
@@ -297,14 +289,13 @@ def create_key_type(body: KeyTypeIn):
         raise Invalid([{"field": "scheme", "code": "enum",
                         "message": "scheme is symmetric, toy_ecc or rsa_file"}])
     epoch = _date(body.epoch, "epoch") or codes.DEFAULT_EPOCH
-    days = _days(body.default_valid_days, "default_valid_days") or 2
     note = _text(body.note, "note", 500)
     with db.get_conn() as conn, db.dict_cursor(conn) as cur:
         try:
             cur.execute("""INSERT INTO code_key_types
-                             (name, scheme, epoch, default_valid_days, note)
-                           VALUES (%s, %s, %s, %s, %s) RETURNING id""",
-                        (name, body.scheme, epoch, days, note))
+                             (name, scheme, epoch, note)
+                           VALUES (%s, %s, %s, %s) RETURNING id""",
+                        (name, body.scheme, epoch, note))
         except psycopg2.errors.UniqueViolation:
             raise Conflict(f"a key type named '{name}' already exists")
         kid = str(cur.fetchone()["id"])
@@ -323,12 +314,12 @@ def get_key_type(kid: str):
                        ORDER BY g.index""", (kid,))
         gifts = [_gift_row(r) for r in cur.fetchall()]
         cur.execute("""SELECT s.id, s.note, s.material, s.public_key, s.active,
-                              s.is_default, s.created_at, s.epoch,
+                              s.is_default, s.created_at, s.default_valid_days,
                               (SELECT count(*) FROM code_issues i
                                 WHERE i.secret_id = s.id) AS issues
                        FROM code_secrets s WHERE s.key_type_id = %s
                        ORDER BY s.created_at""", (kid,))
-        secrets = [_secret_row(r, key) for r in cur.fetchall()]
+        secrets = [_secret_row(r) for r in cur.fetchall()]
         cur.execute("""SELECT count(*) AS n,
                               count(*) FILTER (WHERE burned) AS burned,
                               count(*) FILTER (WHERE imported) AS imported,
@@ -349,9 +340,6 @@ def patch_key_type(kid: str, body: KeyTypePatch):
         if "name" in fields:
             sets.append("name = %s")
             params.append(checked_name(fields["name"], "template"))
-        if "default_valid_days" in fields and fields["default_valid_days"] is not None:
-            sets.append("default_valid_days = %s")
-            params.append(_days(fields["default_valid_days"], "default_valid_days"))
         if "note" in fields:
             sets.append("note = %s")
             params.append(_text(fields["note"], "note", 500))
@@ -459,45 +447,42 @@ def delete_gift(gid: str):
 def list_secrets(kid: str):
     kid = _uid(kid)
     with db.get_conn() as conn, db.dict_cursor(conn) as cur:
-        key = _key_type(cur, kid)
+        _key_type(cur, kid)
         cur.execute("""SELECT s.id, s.note, s.material, s.public_key, s.active,
-                              s.is_default, s.created_at, s.epoch,
+                              s.is_default, s.created_at, s.default_valid_days,
                               (SELECT count(*) FROM code_issues i
                                 WHERE i.secret_id = s.id) AS issues
                        FROM code_secrets s WHERE s.key_type_id = %s
                        ORDER BY s.created_at""", (kid,))
-        return [_secret_row(r, key) for r in cur.fetchall()]
+        return [_secret_row(r) for r in cur.fetchall()]
 
 
 @router.post("/api/codes/key-types/{kid}/secrets", status_code=201)
 def add_secrets(kid: str, body: SecretsIn):
-    """Paste secret blocks (hex lines / PEM keys) or a JSON backup from the
-    export button. Duplicates are skipped, not errors."""
+    """Paste secrets (hex lines / PEM keys) or a JSON backup from the export
+    button. Duplicates are skipped, not errors."""
     kid = _uid(kid)
     with db.get_conn() as conn, db.dict_cursor(conn) as cur:
         key = _key_type(cur, kid)
         try:
-            blocks = codes.parse_secret_blocks(key["scheme"], body.blocks)
+            rows = codes.parse_secrets(key["scheme"], body.secrets)
         except ValueError as exc:
-            raise Invalid([{"field": "blocks", "code": "format",
+            raise Invalid([{"field": "secrets", "code": "format",
                             "message": str(exc)}])
-        if not blocks:
-            raise Invalid([{"field": "blocks", "code": "empty",
-                            "message": "no secret blocks found"}])
+        if not rows:
+            raise Invalid([{"field": "secrets", "code": "empty",
+                            "message": "no secrets found"}])
         created, skipped = [], []
-        epoch = _date(body.epoch, "epoch") or codes.today()
-        for block in blocks:
+        for block in rows:
             if body.note:
                 block["note"] = body.note
-            block_epoch = _date(block.get("epoch"), "epoch") or epoch
             cur.execute("SAVEPOINT secret_block")
             try:
                 cur.execute("""INSERT INTO code_secrets
-                                 (key_type_id, note, material, public_key,
-                                  active, epoch)
-                               VALUES (%s, %s, %s, %s, %s, %s)""",
+                                 (key_type_id, note, material, public_key, active)
+                               VALUES (%s, %s, %s, %s, %s)""",
                             (kid, block["note"], block["material"],
-                             block["public_key"], block["active"], block_epoch))
+                             block["public_key"], block["active"]))
             except psycopg2.errors.UniqueViolation:
                 cur.execute("ROLLBACK TO SAVEPOINT secret_block")
                 skipped.append({"note": block["note"],
@@ -522,10 +507,10 @@ def generate_secrets(kid: str, body: GenerateIn):
         for _ in range(body.count):
             block = codes.generate_secret(key["scheme"], _text(body.note, "note", 120))
             cur.execute("""INSERT INTO code_secrets
-                             (key_type_id, note, material, public_key, active, epoch)
-                           VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
+                             (key_type_id, note, material, public_key, active)
+                           VALUES (%s, %s, %s, %s, %s) RETURNING id""",
                         (kid, block["note"], block["material"],
-                         block["public_key"], block["active"], codes.today()))
+                         block["public_key"], block["active"]))
             created.append({"id": str(cur.fetchone()["id"]),
                             "fingerprint": codes.secret_fingerprint(block["material"]),
                             "public_key": block["public_key"]})
@@ -546,6 +531,9 @@ def patch_secret(sid: str, body: SecretPatch):
         if "active" in fields and fields["active"] is not None:
             sets.append("active = %s")
             params.append(bool(fields["active"]))
+        if "default_valid_days" in fields and fields["default_valid_days"] is not None:
+            sets.append("default_valid_days = %s")
+            params.append(_days(fields["default_valid_days"], "default_valid_days"))
         if "is_default" in fields and fields["is_default"] is not None:
             if fields["is_default"]:
                 # the partial unique index allows one default per key type
@@ -555,14 +543,10 @@ def patch_secret(sid: str, body: SecretPatch):
                 sets.append("is_default = true")
             else:
                 sets.append("is_default = false")
-        if "epoch" in fields:
-            sets.append("epoch = %s")
-            params.append(_date(fields["epoch"], "epoch"))
         if sets:
             cur.execute(f"UPDATE code_secrets SET {', '.join(sets)} WHERE id = %s",
                         params + [sid])
-        key = _key_type(cur, str(row["key_type_id"]))
-        return _secret_row(_secret(cur, sid), key)
+        return _secret_row(_secret(cur, sid))
 
 
 @router.delete("/api/codes/secrets/{sid}")
@@ -599,12 +583,12 @@ def export_secrets(kid: str):
     with db.get_conn() as conn, db.dict_cursor(conn) as cur:
         key = _key_type(cur, kid)
         cur.execute("""SELECT note, material, public_key, active, is_default,
-                              created_at, epoch
+                              created_at
                        FROM code_secrets WHERE key_type_id = %s
                        ORDER BY created_at""", (kid,))
         secrets = [{"note": r["note"], "material": r["material"],
                     "public_key": r["public_key"], "active": r["active"],
-                    "default": r["is_default"], "epoch": _iso(r["epoch"])}
+                    "default": r["is_default"]}
                    for r in cur.fetchall()]
     return {"gam_secrets": 1, "key_type": key["name"], "scheme": key["scheme"],
             "exported_at": _iso(codes.today()), "secrets": secrets,
@@ -668,7 +652,8 @@ def issue_codes(kid: str, body: IssueIn, request: Request):
             if not secret["active"]:
                 raise Conflict("secret is inactive")
         else:
-            cur.execute("""SELECT id, material, public_key, epoch FROM code_secrets
+            cur.execute("""SELECT id, material, public_key, default_valid_days
+                           FROM code_secrets
                            WHERE key_type_id = %s AND active
                            ORDER BY is_default DESC, created_at LIMIT 1""", (kid,))
             secret = cur.fetchone()
@@ -676,18 +661,17 @@ def issue_codes(kid: str, body: IssueIn, request: Request):
             raise Conflict("this key type has no active secret; add or generate one")
         secret = dict(secret)
         if expires is None:
-            expires = codes.today() + timedelta(days=days or key["default_valid_days"])
-        epoch = secret.get("epoch") or key["epoch"]
-        day = codes.day_of(expires, epoch)
+            expires = codes.today() + timedelta(days=days or secret["default_valid_days"])
+        day = codes.day_of(expires, key["epoch"])
         if key["scheme"] != "rsa_file" and day < 0:
             raise Invalid([{"field": "expires_on", "code": "range",
-                            "message": "expires before the signing key's "
-                                       f"epoch ({epoch.isoformat()})"}])
+                            "message": "expires before the key type's "
+                                       f"epoch ({key['epoch'].isoformat()})"}])
         if key["scheme"] == "symmetric" and day > codes.SYM_DAY_MAX:
             raise Invalid([{"field": "expires_on", "code": "range",
-                            "message": "expires past the signing key's horizon "
-                                       f"({codes.horizon(epoch).isoformat()}). "
-                                       "Short codes carry 10 expiry bits"}])
+                            "message": "expires past this key type's epoch "
+                                       f"horizon ({codes.date_of(codes.SYM_DAY_MAX, key['epoch']).isoformat()}). "
+                                       "Short codes carry 18 expiry bits"}])
         cur.execute("""INSERT INTO code_batches
                          (key_type_id, gift_id, count, valid_days, note, created_by)
                        VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
@@ -747,7 +731,7 @@ def verify_code(kid: str, body: VerifyIn):
         res = _decode(key["scheme"], secrets, text)
         if not res.get("ok"):
             return {"ok": False, "scheme": key["scheme"], "reason": "bad checksum or signature"}
-        expires = codes.date_of(int(res["day"]), res.get("epoch") or key["epoch"])
+        expires = codes.date_of(int(res["day"]), key["epoch"])
         cur.execute("""SELECT g.label FROM code_gifts g
                        WHERE g.key_type_id = %s AND g.index = %s""",
                     (kid, res["gift"]))
@@ -822,8 +806,8 @@ def import_codes(kid: str, body: ImportIn):
                 serial = res.get("serial") if res.get("ok") else None
                 day = res.get("day") if res.get("ok") else None
                 row_expires = (expires or _date(row["expires"], "expires_on")
-                               or (codes.date_of(int(day), res.get("epoch") or key["epoch"]) if day is not None else None)
-                               or codes.today() + timedelta(days=days or key["default_valid_days"]))
+                               or (codes.date_of(int(day), key["epoch"]) if day is not None else None)
+                               or codes.today() + timedelta(days=days or codes.DEFAULT_VALID_DAYS))
             gift = gift_by_index.get(gift_index) if gift_index else None
             if not gift:
                 errors.append({"line": line, "code": raw[:24],
