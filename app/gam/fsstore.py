@@ -65,9 +65,10 @@ def subtab_dir(tab_name: str, sub_name: str) -> Path:
     return lib(tab_name, sub_name)
 
 
-def source_file(tab_name: str, sub_name: str, asset_name: str) -> Path:
-    """The editable source of one asset's final slot (PLAN §53)."""
-    return lib(tab_name, sub_name, "sources", f"{asset_name}.piskel")
+def source_file(tab_name: str, sub_name: str, asset_name: str, ext: str) -> Path:
+    """The editable source of one asset's final slot (PLAN §53): one slot,
+    the editor's own extension (.piskel, .pxo or .kra)."""
+    return lib(tab_name, sub_name, "sources", f"{asset_name}{ext}")
 
 
 def ensure_subtab_tree(path: Path) -> None:

@@ -8,8 +8,8 @@ gam/                      # the project folder (git clone)
 ├── docker-compose.yml    # the product: app + db + init-permissions +
 │                         #   mdns + remote-init + tailscale, pulls the CI image
 ├── remote/               # payloads baked into the image:
-│                         #   gam-tailscale-entry.sh + tailscale-serve.json
-│                         #   (sidecar) and ensure-permissions.sh (first launch)
+│                         #   gam-tailscale-entry.sh (sidecar) and
+│                         #   ensure-permissions.sh (first launch)
 ├── Dockerfile
 ├── library/              # BIND-MOUNTED: every uploaded image
 │   ├── .deleted/...      # trash (nothing vanishes)
@@ -18,12 +18,12 @@ gam/                      # the project folder (git clone)
 │       └── <subtab-name>/      # folders created when the subtab is
 │           ├── finals/<asset-name>.png           # working copy
 │           ├── finals/<asset-name>-v1.png        #   ...-vN: replaced uploads
-│           ├── originals/<asset-name>.<origext>  # untouched latest upload
+│           ├── originals/<asset-name>.<origext>  # untouched latest upload (a document too)
 │           ├── originals/<asset-name>-v1.<origext>  # archived originals of replacements
 │           ├── refs/<asset-name>/<nn>-<stem>.png # reference images
 │           ├── previews/<asset>-<valueid8>-script.png  # generated, disposable
-│           ├── sources/<asset-name>.piskel        # editable Piskel source
-│           ├── sources/<asset-name>-v1.piskel     #   ...-vN: paired with the final's versions
+│           ├── sources/<asset-name>.piskel        # legacy source slot (.pxo / .kra too)
+│           ├── sources/<asset-name>-v1.piskel     #   ...-vN: its trail (one N sequence)
 │           └── manifest.json                     # FULL subtab mirror
 ├── output/               # exports (staged, see below)
 ├── data/postgres/        # DB files; backup = copy this folder
@@ -47,7 +47,9 @@ gam/                      # the project folder (git clone)
   appears in `finals/` and at export.
 - **Two-copy uploads.** The untouched original archives to `originals/`
   first (fail-abort before the working copy is touched). The processed
-  working copy lands in `finals/` and is always PNG.
+  working copy lands in `finals/` and is always PNG. The original may be an
+  editor document (`.kra`, `.piskel`, `.pxo`): it is stored as-is and the
+  working copy is its flattened render.
 - **Replacements are versioned, never destructive.** Re-uploading a
   final (or adopting a preview) renames the slot's current working copy and
   original to `<name>-v1.<ext>`, then `-v2`, and so on beside the canonical
@@ -56,13 +58,12 @@ gam/                      # the project folder (git clone)
   name. The `-vN` trail is on-disk history. Renaming the asset moves the
   trail. Deleting the file row trashes it with the slot. The asset row's
   version strip shows it and can restore any version.
-- **Editable sources version with their final.** An asset's Piskel source
-  (`sources/<name>.piskel`, tracked by `assets.source_path`) renames to
-  `<name>-vN.piskel` with the same N as the final pair it was exported
-  from, so a version is a complete undo. Restoring a version brings its
-  source back without erasing the current one (that one is versioned
-  first). A source never sits in `finals/` or `originals/`: it is not an
-  image artifact.
+- **Legacy source slots still version with their final.** An old
+  `sources/<name>.<ext>` row (`assets.source_path`) renames to
+  `<name>-vN.<ext>` with the same N as the final pair, so a version stays a
+  complete undo. Restoring brings its source back without erasing the
+  current one (that one is versioned first). New saves put the document in
+  `originals/` instead, as the final's own original.
 - **Previews are disposable.** Runner jobs write `previews/`, which are
   regenerated freely. Only "adopt as final" copies one into `finals/`
   (the existing final + original pair is version-archived).

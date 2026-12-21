@@ -47,14 +47,15 @@
       <button id="utilities-btn" class="ghost" aria-haspopup="menu"
               aria-expanded="false">Utilities ▾</button>
       <div id="utilities-menu" class="card hidden" role="menu">
-        <button class="screen-btn util-item" data-screen="capabilities">Capabilities</button>
-        <button class="screen-btn util-item" data-screen="values">Values</button>
-        <button class="screen-btn util-item" data-screen="links">Links</button>
-        <button class="screen-btn util-item" data-screen="reports" data-perm="report.view">Completion</button>
-        <button class="screen-btn util-item" data-screen="codes" data-perm="codes.view">Keys &amp; codes</button>
+        <button class="screen-btn util-item" data-screen="capabilities">Blueprints</button>
+        <button class="screen-btn util-item" data-screen="reports" data-perm="report.view">Completion reports</button>
         <button class="screen-btn util-item" data-screen="export">Export</button>
-        <button class="screen-btn util-item" data-screen="settings">Settings</button>
         <button class="screen-btn util-item" data-screen="jobs">Jobs</button>
+        <button class="screen-btn util-item" data-screen="codes" data-perm="codes.view">Keys &amp; codes</button>
+        <button class="screen-btn util-item" data-screen="links">Links</button>
+        <button class="screen-btn util-item" data-screen="settings">Settings</button>
+        <button class="screen-btn util-item" data-screen="users" data-perm="users.manage">Users</button>
+        <button class="screen-btn util-item" data-screen="values">Values</button>
       </div>
     </span>
     <button class="screen-btn" data-screen="wiki">Manual</button>
@@ -83,13 +84,20 @@
     ⚠ This account still uses the bootstrap <code>gam</code>/<code>gam</code>
     credentials. Set a real username and password.
     <button id="cred-set-pw" class="ghost">Change password</button>
-    <span class="dim">Renaming the account is on Settings → Users.</span>
+    <span class="dim">Renaming the account is on Utilities → Users.</span>
   </div>
 
   <div id="screen-tabs">
   <div id="subnav-row">
     <nav id="subtab-nav"></nav>
     <button id="new-subtab-btn" class="ghost plus" data-perm="library.write" title="New subtab">+ subtab</button>
+    <select id="subtab-sort" class="ghost-sel" title="sort the subtabs">
+      <option value="manual">manual order</option>
+      <option value="name">name A-Z</option>
+      <option value="name_desc">name Z-A</option>
+      <option value="assets">most assets</option>
+      <option value="kind">kind</option>
+    </select>
     <button id="refresh-btn" class="ghost" title="Refresh tabs, subtabs and assets">⟳</button>
   </div>
 
@@ -135,6 +143,7 @@
   <main id="screen-settings" class="screen hidden"></main>
   <main id="screen-jobs" class="screen hidden"></main>
   <main id="screen-codes" class="screen hidden"></main>
+  <main id="screen-users" class="screen hidden"></main>
   <main id="screen-wiki" class="screen hidden"></main>
 </section>
 
@@ -191,6 +200,7 @@
 <script src="js/reports.js"></script>
 <script src="js/export.js"></script>
 <script src="js/codes.js"></script>
+<script src="js/retention.js"></script>
 <script src="js/settings.js"></script>
 <script src="js/users.js"></script>
 <script src="js/marked.min.js"></script>

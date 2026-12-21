@@ -31,8 +31,7 @@
 
 SOCK="${GAM_TS_SOCK:-/tmp/tailscale/tailscaled.sock}"
 STATE="${TS_STATE_DIR:-/var/lib/tailscale}"
-GAM_DIR=/opt/gam/remote
-SERVE="$GAM_DIR/tailscale-serve.json"
+SERVE_PORT="${GAM_SERVE_PORT:-8420}"
 REPORT="${GAM_REMOTE_REPORT:-/gam-remote}"
 NODE="${TS_HOSTNAME:-gam}"
 
@@ -76,13 +75,14 @@ start_daemon() {
 }
 
 enroll() {
-  # serve config is persistent; applying it before enrollment is fine and
-  # it activates when the node gets its certificate.
-  if [ -f "$SERVE" ]; then
-    ts serve config "$SERVE" >>"$REPORT/up.log" 2>&1 \
-      || ts serve config < "$SERVE" >>"$REPORT/up.log" 2>&1 \
-      || true
-  fi
+  # The serve config is persistent; applying it before enrollment is fine
+  # and it activates when the node gets its certificate. Funnel (public
+  # internet) must stay off: serve and funnel share one config and the last
+  # command wins, so clear any persisted funnel first, then set the
+  # tailnet-only proxy. The port is the compose anchor's host port.
+  ts funnel --yes --https=443 off >>"$REPORT/up.log" 2>&1 || true
+  ts serve --bg --https=443 "http://host.docker.internal:${SERVE_PORT}" \
+    >>"$REPORT/up.log" 2>&1 || true
   if [ -n "$TS_AUTHKEY" ]; then
     # headless path: presents the key once (a re-login with an already
     # valid enrollment is a no-op reuse of the same node).

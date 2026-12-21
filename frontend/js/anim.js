@@ -60,7 +60,7 @@ window.GAMAnim = (() => {
   function attach(el, o) {
     el.innerHTML = "";
     if (!o.finalFile) {
-      el.innerHTML = `<span class="dim">upload the final art to preview</span>`;
+      el.innerHTML = `<span class="dim">upload the game art to preview</span>`;
       return;
     }
     const sel = o.clip ? null : el2(`<select class="anim-sel">
@@ -78,7 +78,7 @@ window.GAMAnim = (() => {
     if (sel) bar.insertBefore(sel, bar.firstChild);
     if (o.detect) {
       const d = el2(`<button class="ghost a-detect"
-        title="guess frame size from the final image + current grid">⊞ detect size</button>`);
+        title="guess frame size from the game art + current grid">⊞ detect size</button>`);
       d.onclick = () => detect(d);
       bar.appendChild(d);
     }
@@ -135,7 +135,7 @@ window.GAMAnim = (() => {
       const { sp, g, m, dur } = st;
       loop = st.loop;
       if (!force && (!img.complete || !img.naturalWidth)) {
-        info.textContent = "loading final image…";
+        info.textContent = "loading game art…";
         return;
       }
       if (playing && !loop && pos >= order.length - 1) { playing = false; ended = true; }
@@ -182,7 +182,7 @@ window.GAMAnim = (() => {
     function kick() { if (!raf) raf = requestAnimationFrame(loopFrame); }
 
     img.onload = () => draw(performance.now(), true);
-    img.onerror = () => { el.innerHTML = `<span class="dim">final art failed to load</span>`; };
+    img.onerror = () => { el.innerHTML = `<span class="dim">game art failed to load</span>`; };
     if (sel) sel.onchange = () => { pos = 0; playing = true; ended = false; $(".anim-spd", bar).hidden = sel.value !== "-2"; };
     $(".anim-spd", bar).hidden = o.clip ? true : sel.value !== "-2";
     $(".a-play", bar).onclick = () => {

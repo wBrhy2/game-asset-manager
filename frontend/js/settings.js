@@ -88,6 +88,37 @@ window.GAMSettings = (() => {
       }
     };
 
+    /* -------- version retention (PLAN §68) ------------------------------ */
+    const retCard = el(`<div class="card"><h3>Version retention</h3>
+      <p class="dim">Every save keeps the previous content as a version. This
+      policy trims the trail automatically (default: keep everything).
+      Tightening it can purge versions, so it needs the delete permission;
+      widening only needs the write permission. Purges run in the background
+      and move files to <code>.deleted/</code>. Assets can override the policy
+      from their versions strip.</p>
+      <div id="vr-host"></div>
+      <div class="row"><button id="vr-save" data-perm="settings.write">Save</button>
+        <span id="vr-status" class="dim"></span></div>
+      <p class="error" id="vr-err"></p></div>`);
+    container.appendChild(retCard);
+    const vrHost = $("#vr-host", retCard);
+    vrHost.appendChild(GAMRetention.editor({}));
+    api("/api/settings/version_retention").then(
+      v => GAMRetention.fill(vrHost, v), () => {});
+    $("#vr-save", retCard).onclick = async () => {
+      const err = $("#vr-err", retCard), st = $("#vr-status", retCard);
+      err.textContent = ""; st.textContent = "saving...";
+      try {
+        await jget("/api/settings/version_retention", "PUT",
+                   GAMRetention.read(vrHost));
+        st.textContent = "saved - retention applies to every asset";
+      } catch (e) {
+        const fe = e.fieldErrors?.();
+        err.textContent = fe ? fe.map(x => x.message).join("; ") : e.message;
+        st.textContent = "";
+      }
+    };
+
     /* -------- LAN announcement (mDNS, PLAN §23) ------------------------- */
     const m = S.meta?.mdns || {};
     const net = el(`<div class="card"><h3>Network</h3>
@@ -270,16 +301,31 @@ window.GAMSettings = (() => {
     reset.onclick = () => { T.resetColors(); buildPickers(); };
     if (T.mode() === "custom") buildPickers();
 
-    /* -------- users & permissions (PLAN §33, users.manage only) ------ */
-    const uc = window.GAMUsers && window.GAMUsers.card();
-    if (uc) container.appendChild(uc);
+    /* -------- image editor preference (per account, PLAN §65) -------- */
+    const curEd = (S.me && S.me.prefs && S.me.prefs.editor) || "prompt";
+    const ed = el(`<div class="card"><h3>Image editor</h3>
+      <p class="dim">What the pencil button on an asset opens. Saved on your
+      account, so it follows you to other devices.</p>
+      <div class="row kinds">${[["prompt", "Ask each time"], ["piskel", "Piskel"], ["pixelorama", "Pixelorama"]].map(([k, l]) =>
+        `<label class="kind-opt"><input type="radio" name="ed-pref" value="${k}" ${curEd === k ? "checked" : ""}> ${l}</label>`).join(" ")}</div>
+      <p class="dim" id="ed-pref-note"></p></div>`);
+    container.appendChild(ed);
+    $all('input[name="ed-pref"]', ed).forEach(r => r.onchange = async () => {
+      const note = $("#ed-pref-note", ed);
+      try {
+        const res = await jget("/api/users/me/prefs", "PATCH", { editor: r.value });
+        S.me.prefs = res.prefs;
+        note.textContent = "saved";
+      } catch (err) {
+        note.textContent = `save failed: ${err.message}`;
+      }
+    });
 
+    /* -------- greying rules -------- */
     const rules = await api("/api/settings/greying_rules").catch(() => []);
-
-    /* -------- rules builder -------- */
     const box = el(`<div class="card"><h3>Greying rules</h3>
       <p class="dim">Rows meeting a rule render dimmed (<i>grey</i>) or
-      done-styled (<i>collapse</i>); missing-finals warnings also appear in
+      done-styled (<i>collapse</i>); missing-game-art warnings also appear in
       export preflight. The server evaluates the same JSON.</p>
       <div id="rule-rows"></div>
       <div class="row"><button class="ghost" id="rule-add" data-perm="settings.write">+ rule</button>

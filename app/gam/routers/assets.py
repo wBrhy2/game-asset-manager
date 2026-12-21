@@ -5,8 +5,8 @@ import psycopg2
 from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel
 
-from .. import (approvals, auth, config, db, floorplans, fsstore, manifests,
-                rules, scopes)
+from .. import (approvals, auth, checkouts, config, db, floorplans, fsstore,
+                manifests, rules, scopes)
 from ..deps import (Conflict, Invalid, checked_name, move_asset_files, next_sort,
                     undo_moves, xact_lock)
 
@@ -56,7 +56,8 @@ def _asset_rows(where: str, params: tuple) -> list[dict]:
                        a.target_w, a.target_h, a.done, a.done_by,
                        a.created_at, a.updated_at, a.source_path,
                        COALESCE(f.files, '[]'::json) AS files,
-                       COALESCE(cp.caps, '[]'::json) AS caps
+                       COALESCE(cp.caps, '[]'::json) AS caps,
+                       ck.co AS checkout
                 FROM assets a
                 LEFT JOIN LATERAL (
                     SELECT json_agg(json_build_object(
@@ -82,6 +83,7 @@ def _asset_rows(where: str, params: tuple) -> list[dict]:
                     JOIN capability_types ct ON ct.id = cv.type_id
                     WHERE cv.asset_id = a.id
                 ) cp ON TRUE
+                {checkouts.CHECKOUT_LATERAL}
                 WHERE {where} ORDER BY a.sort_order, a.name""",
             params,
         )
@@ -115,6 +117,33 @@ def get_asset(asset_id: str, request: Request):
     if not rows:
         raise Conflict("asset not found")
     return rows[0]
+
+
+@router.post("/api/assets/{asset_id}/checkout")
+def checkout_asset(asset_id: str, request: Request):
+    """Take or renew the advisory edit lock (PLAN §66). A fresh lock held by
+    someone else answers 409; a stale one (no heartbeat for the TTL) is taken
+    over silently."""
+    scopes.require_request(request, scopes.tab_of_asset(asset_id), "edit")
+    me = auth.current_user(request)
+    with db.get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM assets WHERE id = %s", (asset_id,))
+        if not cur.fetchone():
+            raise Conflict("asset not found")
+        got = checkouts.acquire(cur, asset_id, me["id"])
+        if got is None:
+            raise Conflict(f"checked out by {checkouts.holder(cur, asset_id) or 'someone else'}")
+    return {"asset_id": asset_id, **got}
+
+
+@router.post("/api/assets/{asset_id}/checkout/release")
+def release_checkout(asset_id: str, request: Request):
+    """Cancel the edit lock, whoever holds it: the UI confirms first
+    (PLAN §66). POST so a page-close beacon can send it."""
+    scopes.require_request(request, scopes.tab_of_asset(asset_id), "edit")
+    with db.get_conn() as conn, conn.cursor() as cur:
+        held = checkouts.release(cur, asset_id)
+    return {"released": held is not None, "held_by": held}
 
 
 @router.post("/api/subtabs/{subtab_id}/assets", status_code=201)

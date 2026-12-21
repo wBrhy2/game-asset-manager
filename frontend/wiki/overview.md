@@ -66,13 +66,14 @@ takes files and capabilities.
 | Screen | What happens there |
 |---|---|
 | **Tabs** (topbar tab buttons) | the asset editor: tab nav, subtab bar, collapsible asset rows, quick-add capability bar. Every tab/subtab chip carries a ⋮ menu button (right-click works too) |
-| **Capabilities** | capability type manager (create, edit fields, XML export/import), subtab templates |
+| **Blueprints** | capability type manager (create, edit fields, XML export/import), subtab templates |
 | **Values** | the game-variable and dropdown registries: namespaces, usage counts, add (with a type: numeric / string / boolean), retype, rename (cascades into events) and delete. The curated view hides the fixed options of app-internal namespaces |
 | **Links** | the cross-object relationship map: every `obj_ref` link drawn as a filterable diagram |
-| **Completion** | approval counts and percentages by tab/subtab/type, a date range for progress over time, and optional person grouping (needs `report.view`) |
-| **Codes** | redeemable code generator: key types, gift catalogs, secrets, the issuance ledger and CSV import/export |
+| **Completion reports** | approval counts and percentages by tab/subtab/type, a date range for progress over time, and optional person grouping (needs `report.view`) |
+| **Keys & codes** | redeemable code generator: key types, gift catalogs, secrets, the issuance ledger and CSV import/export |
 | **Export** | scope + options, preflight report, diff, run history |
-| **Settings** | instance banner name, users & permissions (create accounts, tick permission boxes), greying-rule builder, bulk un-verify job, library integrity audit, rebuild from library, tab/subtab deletion, appearance (dark/light/custom theme colors), network card |
+| **Settings** | instance banner name, greying-rule builder, bulk un-verify job, library integrity audit, rebuild from library, tab/subtab deletion, appearance (dark/light/custom theme colors), network card |
+| **Users** | accounts and their permission boxes, tab access, password resets (needs `users.manage`) |
 | **Jobs** | queue monitor, log viewer, cancel, batch script render |
 | **Manual** | this built-in reference |
 
@@ -115,7 +116,8 @@ per-value notes and a designer namespace combo (migration 021). Later
 migrations add object targets in Event rows (022), multi-user accounts
 with per-tab access (023/024), the cross-object links map (025/026),
 floorplans with portals, movement data and spawn pools (027-029, 032/033),
-Piskel sources (030), approval history (031) and redeemable codes (034).
+editable documents (030), approval history (031), redeemable codes (034) and
+per-account preferences (039).
 
 ## Quick start
 
@@ -123,7 +125,7 @@ Piskel sources (030), approval history (031) and redeemable codes (034).
 git clone <your-gitlab>/game-asset-manager gam && cd gam
 docker compose up -d          # pulls the CI-built image
 # sign in at http://localhost:8420 (gam / gam by default). Set a real
-# account on Settings -> Users. The app keeps a banner up until you do.
+# account on Utilities -> Users. The app keeps a banner up until you do.
 ```
 
 The image comes from the GitHub container registry, so a host needs one
@@ -143,17 +145,20 @@ The loop the whole product exists for:
    ![Create tab dialog](img/m04-create-tab-dialog.png)
 
    ![Create subtab dialog with kind choices](img/m03-create-subtab-dialog.png)
-3. **Add assets.** Image subtabs: upload a **final** and any number of
+3. **Add assets.** Image subtabs: upload the **game art** and any number of
    **references** (a reference never becomes a path. The typed name is
-   the path). The ⇪ arrow on the final row uploads or replaces it, and the
+   the path). The ⇪ arrow on the game art row uploads or replaces it, and the
    + box in the reference section adds reference images.
-   Replacing a final never destroys anything: the old working
+   Replacing the game art never destroys anything: the old working
    copy + original stay on disk as `-v1`, `-v2`, and so on, and the row's
    version strip under the image lets you cycle through them and restore
    any one.
-   The pencil on a final opens the **Piskel editor**: the editable source
-   saves per asset (reopening keeps layers and frames) and the save menu's
-   Save spritesheet as .png publishes through that same replacement path.
+   The pencil on game art opens a **pixel-art editor**: Piskel or
+   Pixelorama (a per-account default lives in Settings). The document is the
+   asset's content (reopening keeps layers and frames) and a spritesheet
+   publish goes through the same replacement path. A desktop
+   Krita joins through the optional plugin described under Desktop painting
+   with Krita in [Core concepts](concepts.md).
    The ⟳ button in the subtab row re-reads tabs, subtabs and assets from
    the server.
    Text subtabs: the row opens a markdown editor. Blank subtabs: entries
@@ -162,7 +167,7 @@ The loop the whole product exists for:
 
    ![New asset toolbar](img/m05-asset-toolbar.png)
 
-   ![Files zone with final art, reference art and upload slots](img/m06-files-zone.png)
+   ![Files zone with game art, reference art and upload slots](img/m06-files-zone.png)
 4. **Attach capabilities** with the quick-add bar (+ sprite strip, +
    animation, + tags, + palette, + godot script, + event, and more). The
    `▶ view` button animates strips/clips live from your unsaved edits.
@@ -181,15 +186,15 @@ The loop the whole product exists for:
 5. **Generate art from art.** Write a script capability (GDScript or
    Python). The run gets everything through argv (`--out`, `--lib`,
    `--base`) plus a `GAM_CTX` JSON context file: your asset's names and
-   absolute paths for its final, your chosen base image, and any named
+   absolute paths for its game art, your chosen base image, and any named
    inputs. Nothing about the hidden library layout has to be hardcoded,
    and references survive renames because you pick them from a
    library-wide searchable picker. Run it, watch the job, then promote
-   the preview your way: **adopt as final** becomes the working art (the
+   the preview your way: **adopt as game art** becomes the working art (the
    one it replaces joins the `-vN` version archive), **add as image**
    copies it into the asset's image list as a new reference without
    touching anything that already exists.
-6. **Approve** the finals and clips that are done (the integration
+6. **Approve** the game art and clips that are done (the integration
    meter + greying rules track the rest).
 7. **Export** (Export screen → preview → run): staged, diffed,
    atomically swapped into `output/`: resized `assets/`, `text/` JSON,

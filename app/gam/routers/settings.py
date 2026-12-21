@@ -3,18 +3,20 @@ docs/PLAN.md §4.9. Whitelisted keys only; destructive bulk ops run as jobs
 behind a typed confirmation."""
 import json
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Request
 from psycopg2.extras import Json
 from pydantic import BaseModel
 
-from .. import db, floorplans, instance_display, rules
+from .. import auth, db, floorplans, instance_display, retention, rules
 from ..deps import Conflict, Invalid
 from .jobs import enqueue
 
 router = APIRouter()
 
 WHITELIST = {"greying_rules": "[]", "ui_prefs": "{}",
-             "instance_display": "{}", "floorplan_max_dim": "250"}
+             "instance_display": "{}", "floorplan_max_dim": "250",
+             "version_retention":
+                 '{"enabled": true, "logic": "any", "rules": [], "max_mb": 0}'}
 
 
 class RulesPreview(BaseModel):
@@ -39,7 +41,8 @@ def get_setting(key: str):
 
 
 @router.put("/api/settings/{key}")
-def put_setting(key: str, value: dict | list | int = Body(...)):
+def put_setting(key: str, request: Request,
+                value: dict | list | int = Body(...)):
     if key not in WHITELIST:
         raise Conflict("unknown settings key")
     if key == "floorplan_max_dim":
@@ -57,6 +60,17 @@ def put_setting(key: str, value: dict | list | int = Body(...)):
             raise Invalid([{"field": "display_name", "code": "invalid",
                             "message": p} for p in problems])
         value = instance_display.normalize(value)
+    if key == "version_retention":
+        problems = retention.validate(value)
+        if problems:
+            raise Invalid([{"field": "retention", "code": "invalid",
+                            "message": p} for p in problems])
+        with db.get_conn() as conn, conn.cursor() as cur:
+            old = retention.load_global(cur)
+        value = retention.normalize(value)
+        if retention.may_reduce(old, value):
+            # tightening can purge versions: that is a delete, not a write
+            auth.require(request, "files.delete")
     with db.get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """INSERT INTO app_settings (key, value, updated_at)
@@ -64,6 +78,10 @@ def put_setting(key: str, value: dict | list | int = Body(...)):
                ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value,
                    updated_at = now()""",
             (key, Json(value)))
+    if key == "version_retention" and value.get("enabled", True) and (
+            value.get("rules") or value.get("max_mb")):
+        # the policy applies to every asset: purge in the background
+        enqueue("retention_sweep", {}, {})
     return {"ok": True}
 
 

@@ -97,7 +97,7 @@ concepts, storage, db-schema, json-outputs, api, scripts, mcp, ops).
    `users.manage`. `*` covers all of them). A denial is `403
    {"detail":{"permission":"<key>"}}`. Do not retry it: ask for the key or
    run with an account that has it. Agents should get their own user (the
-   admin mints it at Settings → Users): a reader needs no keys, a builder
+   admin mints it at Utilities → Users): a reader needs no keys, a builder
    only what it uses.
 
 10. **Floorplans are relational, not one JSON blob** (PLAN §47). A
@@ -143,9 +143,12 @@ concepts, storage, db-schema, json-outputs, api, scripts, mcp, ops).
   or `reference` (`upload_file`, base64). Originals archive untouched.
   Replacing a final is never destructive (PLAN §31): the old working copy
   + original survive beside the canonical file as `<name>-vN.*`; the DB,
-  mirrors and exports only ever reference the versionless name. Read the
-  trail with `list_file_versions`, view bytes via
-  `get_file_version_raw_url`, roll back with `restore_file_version`.
+  mirrors and exports only ever reference the versionless name. Every save
+  pushes the same trail, document saves included (a version can hold only a
+  document). Read it with `list_versions`, view bytes via
+  `get_version_raw_url`, roll back with `restore_version`, remove one with
+  `delete_version`. Numbers are max+1, never reused downward; retention
+  rules can trim the trail automatically.
 - Animate: add `sprite_strip` (frame_count, frame_size, rows...) then
   `animation_clip` instances (start_col/row, frame_count, duration, loop);
   adding a clip auto-creates the strip. Approve both before export

@@ -25,10 +25,10 @@ PERMS: list[dict] = [
      "group": "Library", "hint": "incl. add-as-image and version restore"},
     {"key": "files.delete", "label": "Delete files", "group": "Library",
      "hint": "unlinks the file and its version archive"},
-    {"key": "caps.write", "label": "Capability types, assignments, templates",
-     "group": "Capabilities", "hint": "incl. XML import and payloads"},
+    {"key": "caps.write", "label": "Blueprint types, assignments, templates",
+     "group": "Blueprints", "hint": "incl. XML import and payloads"},
     {"key": "caps.delete", "label": "Delete types, instances, templates",
-     "group": "Capabilities", "hint": ""},
+     "group": "Blueprints", "hint": ""},
     {"key": "vocab.write", "label": "Values: mint, rename, annotate",
      "group": "Values", "hint": "variables, tags, namespace descriptions"},
     {"key": "vocab.delete", "label": "Delete value entries", "group": "Values",
@@ -80,6 +80,8 @@ MUTATION_RULES: list[tuple[set, re.Pattern, Optional[str] | tuple]] = [
     ({"POST"}, re.compile(r"^/api/export/preview$"), None),
     ({"POST"}, re.compile(r"^/api/settings/greying-rules/preview$"), None),
     ({"PUT", "POST"}, re.compile(r"^/api/users/me/password$"), None),
+    # per-account preferences (PLAN §65): self-service, beside the password
+    ({"PATCH"}, re.compile(r"^/api/users/me/prefs$"), None),
     # user administration (the /me self-service line comes first above)
     ({"POST", "PATCH", "PUT", "DELETE"}, re.compile(r"^/api/users($|/)"), "users.manage"),
     # remote-access enrollment toggle (PLAN §37). The GET twin is in
@@ -110,6 +112,16 @@ MUTATION_RULES: list[tuple[set, re.Pattern, Optional[str] | tuple]] = [
     # assets rules below.
     ({"PUT"}, re.compile(r"^/api/assets/[^/]+/source$"), "files.write"),
     ({"DELETE"}, re.compile(r"^/api/assets/[^/]+/source$"), "files.delete"),
+    # version archives are asset-level file artifacts (PLAN §68): trash one
+    # needs files.delete, restore is a files.write, and the retention override
+    # is split in the router (raising the limits is a write, tightening a
+    # delete). All must precede the generic assets rules.
+    ({"POST"}, re.compile(r"^/api/assets/[^/]+/versions/[^/]+/restore$"), "files.write"),
+    ({"DELETE"}, re.compile(r"^/api/assets/[^/]+/versions(/|$)"), "files.delete"),
+    ({"PUT"}, re.compile(r"^/api/assets/[^/]+/retention$"),
+     ("files.write", "files.delete")),
+    # advisory edit locks (PLAN §66): a file-editing affordance
+    ({"POST"}, re.compile(r"^/api/assets/[^/]+/checkout(/release)?$"), "files.write"),
     # codes (PLAN §61): the narrow generate rules must come before the
     # generic write rule; reads are gated in required_perm below
     ({"POST"}, re.compile(r"^/api/codes/key-types/[^/]+/issue$"), "codes.generate"),

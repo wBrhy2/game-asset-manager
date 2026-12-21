@@ -1,7 +1,8 @@
 "use strict";
-/* GAMUsers (PLAN §33/§41): the Settings → Users card. Account list, create,
-   permission grid with presets, password set, delete, and per-tab view/edit
-   access. Rendered only for accounts holding users.manage. */
+/* GAMUsers (PLAN §33/§41): the Users screen under Utilities. Account list,
+   create, permission grid with presets, password set, delete, and per-tab
+   view/edit access. Rendered only for accounts holding users.manage. */
+window.SCREENS = window.SCREENS || {};
 window.GAMUsers = (() => {
   let REG = null;   // [{key,label,group,hint}] from GET /api/perms
   const WRITER_PRESET = [
@@ -175,18 +176,20 @@ window.GAMUsers = (() => {
     }
   }
 
-  function card() {
-    if (!can("users.manage")) return null;
-    const c = el(`<div class="card"><h3>Users</h3>
+  async function renderScreen(root) {
+    if (!can("users.manage")) return;
+    root.innerHTML = "";
+    const c = el(`<div class="card"><h2>Users</h2>
       <p class="dim">Accounts sign in to the web UI, the API (HTTP Basic), and
       the MCP endpoint. GAM_USER/GAM_PASSWORD only seeded the first admin on
       an empty database; this list is the truth now. Each account's boxes map
       to one server-side policy table (shared by REST, MCP, and UI).
       The last holder of users.manage cannot be deleted or demoted.</p>
       <div id="users-box"></div></div>`);
-    renderCard(c);   // scoped: works before settings.js attaches the card
-    return c;
+    root.appendChild(c);
+    await renderCard(c);
   }
 
-  return { card };
+  window.SCREENS.users = { el: "#screen-users", render: renderScreen };
+  return { renderScreen };
 })();

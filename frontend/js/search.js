@@ -8,14 +8,14 @@
 (() => {
   const KIND_LABEL = {
     tab: "Tabs", subtab: "Subtabs", asset: "Assets",
-    capability_type: "Capability types", template: "Templates",
+    capability_type: "Blueprints", template: "Templates",
     vocab: "Values", floorplan_object_type: "Floorplan objects",
     floorplan_palette: "Floorplan palettes", portal: "Portals",
   };
   const TARGETS = [
     ["everything", "Everything"], ["tab", "Tabs"], ["subtab", "Subtabs"],
     ["asset", "Assets"], ["file", "Files"], ["capability", "Capabilities"],
-    ["capability_type", "Capability types"], ["template", "Templates"],
+    ["capability_type", "Blueprints"], ["template", "Templates"],
     ["vocab", "Values"], ["floorplan_object_type", "Floorplan objects"],
     ["floorplan_palette", "Floorplan palettes"], ["portal", "Portals"],
   ];

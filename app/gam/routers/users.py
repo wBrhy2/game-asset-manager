@@ -8,6 +8,7 @@ by construction. A password change or rename always kills that account's
 live cookie/bearer (the token derivation embeds both); the client re-logs in.
 Admins changing someone else's password never need their own password: LAN
 trust model, the permission check is the enforcement."""
+import json
 import re
 
 import psycopg2
@@ -73,13 +74,49 @@ def me(request: Request):
         return None
     effective_all = (perms.has(user["perms"], perms.WILDCARD)
                      or bool(user["all_tabs"]))
+    with db.get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT prefs FROM users WHERE id = %s", (user["id"],))
+        prefs = (cur.fetchone() or [{}])[0] or {}
     return {"username": user["username"], "perms": user["perms"],
             "must_change": user["must_change"],
+            # per-account preferences (PLAN §65): the editor default today
+            "prefs": prefs,
             # effective: '*' covers every tab, now and future (PLAN §41)
             "all_tabs": effective_all,
             # the UI disables edits on view-only tabs; server decides anyway
             "tab_access": {} if effective_all
             else (scopes.access_map(user) or {})}
+
+
+class MePrefs(BaseModel):
+    editor: str | None = None
+
+
+EDITOR_PREFS = ("prompt", "piskel", "pixelorama")
+
+
+@router.patch("/api/users/me/prefs")
+def my_prefs(request: Request, body: MePrefs):
+    """Per-account preferences (PLAN §65). Any signed-in account edits its
+    own only; the allowlist lives here so users.prefs stays a generic bag."""
+    actor = auth.current_user(request)
+    if not actor:
+        raise Conflict("not signed in")
+    patch: dict = {}
+    if body.editor is not None:
+        if body.editor not in EDITOR_PREFS:
+            raise _bad("editor", "value",
+                       f"editor must be one of {list(EDITOR_PREFS)}")
+        patch["editor"] = body.editor
+    if not patch:
+        raise _bad("prefs", "empty", "nothing to update")
+    with db.get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """UPDATE users SET prefs = prefs || %s::jsonb, updated_at = now()
+               WHERE id = %s RETURNING prefs""",
+            (json.dumps(patch), actor["id"]))
+        prefs = cur.fetchone()[0]
+    return {"ok": True, "prefs": prefs}
 
 
 class MePassword(BaseModel):

@@ -298,7 +298,8 @@ def run_check(deep: bool = False) -> dict:
                            "detail": f"source of {r['tab']}/{r['subtab']}/{r['asset']} "
                                      "points at a missing path"})
             continue
-        expected = f"{r['tab']}/{r['subtab']}/sources/{r['asset']}.piskel"
+        expected = (f"{r['tab']}/{r['subtab']}/sources/"
+                    f"{r['asset']}{PurePosixPath(rel).suffix}")
         if rel != expected:
             issues.append({"code": "path_drift", "at": rel,
                            "detail": f"exists, but the source of {r['asset']} "
@@ -354,10 +355,19 @@ def run_check(deep: bool = False) -> dict:
                     issues.append({"code": "dangling_obj_ref", "at": at,
                                    "detail": f"spawn mechanism obj_ref points at {oid}, "
                                              "no such tab/subtab/asset"})
+        # a source archive can outlive its canonical source (a final upload
+        # without a source clears source_path while the -vN trail stays):
+        # every asset name is a valid base in its own sources folder
+        cur.execute("""SELECT t.name AS tab, s.name AS subtab, a.name AS asset
+                       FROM assets a JOIN subtabs s ON s.id = a.subtab_id
+                       JOIN tabs t ON t.id = s.tab_id""")
+        asset_bases = [(r["tab"], r["subtab"], r["asset"]) for r in cur.fetchall()]
     # (folder, canonical-name-without-extension) of every tracked file: a
     # -vN sibling of one of these is a replacement archive, not drift (§31)
     bases = {(rel.rpartition("/")[0], PurePosixPath(rel).stem)
              for rel in referenced if PurePosixPath(rel).name}
+    for tab, sub, asset in asset_bases:
+        bases.add((f"{tab}/{sub}/sources", asset))
     _scan_disk(referenced, tab_names, sub_pairs, issues, bases, archives)
     for tab, sub in sorted(sub_pairs):
         if not fsstore.subtab_dir(tab, sub).is_dir():

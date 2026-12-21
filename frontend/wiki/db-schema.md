@@ -43,7 +43,8 @@ ER diagram.
 | `target_w` / `target_h` | `0 < n ≤ 16384` or NULL (native) |
 | `done` | review checkbox |
 | `sort_order` | gap-based within the subtab |
-| `source_path` | library-relative path of the current editable Piskel source (`sources/<name>.piskel`) or NULL. Versions with the final as `<name>-vN.piskel` |
+| `source_path` | legacy editable source (library-relative path) or NULL. New documents are stored as the final's own original, so only old rows and the legacy API slot use this column |
+| `version_retention` | per-asset retention override as JSON, NULL inherits the global policy (shape and semantics in `retention.py`) |
 
 Row status is computed from files, capabilities, and greying rules, never
 stored.
@@ -376,11 +377,13 @@ Migrations are append-only.
 | 032 | playable map data: `floorplan_object_types` movement flags (category CHECK), `floorplans.spawn_x` / `spawn_y` (pair + bounds CHECK), and the `Wall` / `Doorway` seed updates |
 | 033 | spawn points: `floorplan_spawns` (tag, cell, trigger, envelope, Event mechanism) and `floorplan_spawn_entries` (weighted tab/subtab/asset pool), the old `spawn_x` / `spawn_y` folded in as the `player` spawn, `spawn_trigger` seeds, and the `object_links` UNION for pool entries and mechanisms |
 | 034 | redeemable codes: `code_key_types` (scheme, epoch, gift counter), `code_gifts`, `code_secrets`, `code_batches` and `code_issues` (the ledger) |
-| 035 | code secrets: `label` becomes `note`, `is_default` with a partial unique index (issue signs with the default unless `secret_id` picks another active block) |
+| 035 | code secret notes: `label` renamed to `note`, `is_default` (partial unique index: one default per key type, backfilled to the first active secret; issue signs with it unless `secret_id` picks another active secret) |
 | 036 | per-secret expiry epoch: `code_secrets.epoch` (null reads the key type epoch, so old rows decode as before) |
 | 037 | one epoch per key type again: drops `code_secrets.epoch` (the 10-character layout spans 718 years, so a per-secret horizon has no purpose) |
 | 038 | per-secret default expiry: `code_secrets.default_valid_days` (backfilled from its key type), drops `code_key_types.default_valid_days` |
-| 035 | secret notes: `code_secrets.label` renamed to `note`, plus `is_default` (partial unique index: one default block per key type, backfilled) |
+| 039 | per-account preferences: `users.prefs` jsonb (the image editor default today, validated in the API) |
+| 040 | asset checkouts: `asset_checkouts` (advisory edit lock, heartbeat TTL) |
+| 041 | version retention: `assets.version_retention` jsonb override (the global policy lives in `app_settings`) and the `retention_sweep` job kind |
 
 ## Uniqueness & FK summary
 

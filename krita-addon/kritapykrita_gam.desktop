@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Service
+ServiceTypes=Krita/PythonPlugin
+X-KDE-Library=gam_krita
+Name=GAM
+Comment=Open, save and publish GAM assets from Krita

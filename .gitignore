@@ -14,3 +14,6 @@ app/runner/jobs/
 # piskel fork build output (the editor is built in the Docker image)
 piskel/node_modules/
 piskel/dest/
+# pixelorama fork build output and Godot import cache (built in the image)
+pixelorama/build/
+pixelorama/.godot/

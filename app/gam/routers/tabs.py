@@ -1,10 +1,12 @@
 """/api/tabs — creation makes the default subtab AND the library directories;
 renaming moves the directory; deleting trashes it. docs/PLAN.md §4.1."""
+import hashlib
+
 import psycopg2
 from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel
 
-from .. import auth, config, db, floorplans, fsstore, manifests, scopes
+from .. import auth, checkouts, config, db, floorplans, fsstore, manifests, scopes
 from ..deps import (Conflict, Invalid, checked_name, move_asset_files, next_sort,
                     repath_prefix, undo_moves, xact_lock)
 
@@ -275,3 +277,80 @@ def counts(request: Request):
     return {"subtabs": out, "global": {"total": g[0], "with_final": g[1],
                                        "done": g[2],
                                        "done_px": g[3], "total_px": g[4]}}
+
+
+# The SPA's change poll (PLAN §66). A fingerprint, not an event stream: row
+# count plus newest updated_at per table, so any create, update or delete
+# changes it without a mutation hook to maintain. The tab-scoped tables all
+# join tabs as t, so one WHERE scopes them with the caller's tab access.
+_REV_SCOPED = (
+    ("tabs", "SELECT count(*), coalesce(max(t.updated_at)::text, '') "
+             "FROM tabs t WHERE {c}"),
+    ("subtabs", "SELECT count(*), coalesce(max(s.updated_at)::text, '') "
+                "FROM subtabs s JOIN tabs t ON t.id = s.tab_id WHERE {c}"),
+    ("assets", "SELECT count(*), coalesce(max(a.updated_at)::text, '') "
+               "FROM assets a JOIN subtabs s ON s.id = a.subtab_id "
+               "JOIN tabs t ON t.id = s.tab_id WHERE {c}"),
+    ("files", "SELECT count(*), coalesce(max(f.updated_at)::text, '') "
+              "FROM files f JOIN assets a ON a.id = f.asset_id "
+              "JOIN subtabs s ON s.id = a.subtab_id "
+              "JOIN tabs t ON t.id = s.tab_id WHERE {c}"),
+    ("capability_values", "SELECT count(*), coalesce(max(cv.updated_at)::text, '') "
+                          "FROM capability_values cv "
+                          "JOIN assets a ON a.id = cv.asset_id "
+                          "JOIN subtabs s ON s.id = a.subtab_id "
+                          "JOIN tabs t ON t.id = s.tab_id WHERE {c}"),
+    ("floorplans", "SELECT count(*), coalesce(max(fp.updated_at)::text, '') "
+                   "FROM floorplans fp JOIN assets a ON a.id = fp.asset_id "
+                   "JOIN subtabs s ON s.id = a.subtab_id "
+                   "JOIN tabs t ON t.id = s.tab_id WHERE {c}"),
+)
+_REV_GLOBAL = (
+    ("capability_types", "SELECT count(*), coalesce(max(updated_at)::text, '') "
+                         "FROM capability_types"),
+    ("subtab_templates", "SELECT count(*), coalesce(max(updated_at)::text, '') "
+                         "FROM subtab_templates"),
+    # vocab_entries has no updated_at: a rename only changes `value`, so the
+    # fingerprint hashes the values
+    ("vocab_entries", "SELECT count(*), coalesce(md5(string_agg("
+                      "vocab || '=' || value, ',' ORDER BY vocab, value)), '') "
+                      "FROM vocab_entries"),
+)
+
+
+@router.get("/api/revision")
+def revision(request: Request):
+    """Opaque fingerprint of the library state for the SPA's change poll
+    (PLAN §66). Cheap by design: counts plus timestamps, no payloads, and
+    tab-scoped tables honour the account's tab access."""
+    visible = scopes.visible_tab_ids(auth.current_user(request))
+    cond, params = "TRUE", ()
+    if visible is not None:
+        cond = "t.id::text = ANY(%s)"
+        params = (list(visible),)
+    parts = []
+    with db.get_conn() as conn, conn.cursor() as cur:
+        for key, sql in _REV_SCOPED:
+            cur.execute(sql.format(c=cond), params)
+            n, ts = cur.fetchone()
+            parts.append(f"{key}:{n}:{ts}")
+        # checkouts: the asset:user pair, so heartbeats do not churn the poll
+        # while a lock merely stays alive
+        cur.execute(
+            f"""SELECT count(*), coalesce(md5(string_agg(
+                    ac.asset_id::text || ':' || ac.user_id::text,
+                    ',' ORDER BY ac.asset_id)), '')
+                FROM asset_checkouts ac
+                JOIN assets a ON a.id = ac.asset_id
+                JOIN subtabs s ON s.id = a.subtab_id
+                JOIN tabs t ON t.id = s.tab_id
+                WHERE ac.heartbeat_at
+                        > now() - interval '{checkouts.TTL_SECONDS} seconds'
+                  AND {cond}""", params)
+        n, h = cur.fetchone()
+        parts.append(f"checkouts:{n}:{h}")
+        for key, sql in _REV_GLOBAL:
+            cur.execute(sql)
+            n, ts = cur.fetchone()
+            parts.append(f"{key}:{n}:{ts}")
+    return {"rev": hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]}

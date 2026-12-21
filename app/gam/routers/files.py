@@ -1,47 +1,26 @@
 """/api files: upload (multipart), transform, raw serving, approve, delete,
 editable sources, version archives (PLAN §31/§53). Upload ordering is
 contractual - see uploads.py."""
-import json
 import re
 
 import psycopg2
 from fastapi import APIRouter, Form, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
+from psycopg2.extras import Json
 from pydantic import BaseModel
 
-from .. import approvals, auth, db, fsstore, manifests, scopes, uploads
+from .. import (approvals, auth, db, fsstore, manifests, retention, scopes,
+                sources, uploads)
 from ..deps import Conflict, Invalid
 
 router = APIRouter()
 
 LABEL_RE = re.compile(r"^v(\d+)$")
 
-# editable sources (PLAN §53): a Piskel JSON document, not an image
-SOURCE_MAX = 25 * 1024 * 1024
 
 ROW_COLS = """id, asset_id, role, ordinal, path, original_path, ext,
               width, height, bytes, sha256, approved, approved_by,
               source_value_id"""
-
-
-def _validate_source(data: bytes) -> None:
-    """A source is the editor's own JSON document (Piskel: {modelVersion,
-    piskel}). Shape only: the editor owns the format, GAM stores and returns
-    it untouched."""
-    if not data:
-        raise Invalid([{"field": "source", "code": "empty", "message": "empty source"}])
-    if len(data) > SOURCE_MAX:
-        raise Invalid([{"field": "source", "code": "too_large",
-                        "message": "max 25 MB per source"}])
-    try:
-        obj = json.loads(data)
-    except (ValueError, UnicodeDecodeError):
-        raise Invalid([{"field": "source", "code": "not_json",
-                        "message": "source must be a JSON document"}])
-    if not isinstance(obj, dict) or "piskel" not in obj:
-        raise Invalid([{"field": "source", "code": "not_piskel",
-                        "message": "source must be a Piskel JSON document"}])
-
 
 
 def _ctx_for_asset(cur, asset_id: str) -> dict | None:
@@ -143,20 +122,55 @@ def get_file(file_id: str, request: Request):
 
 @router.post("/api/assets/{asset_id}/files", status_code=201)
 async def upload_file(request: Request, asset_id: str,
-                      file: UploadFile = Form(...), role: str = Form("reference"),
-                      source: str | None = Form(None)):
+                      file: UploadFile | None = Form(None),
+                      role: str = Form("reference"),
+                      source: str | None = Form(None),
+                      source_file: UploadFile | None = None):
     scopes.require_request(request, scopes.tab_of_asset(asset_id), "edit")
     if role not in ("reference", "final"):
         raise Invalid([{"field": "role", "code": "bad_role",
                         "message": "upload role must be reference or final"}])
+    if file is None and source_file is None:
+        raise Invalid([{"field": "file", "code": "missing",
+                        "message": "send a file, or a document as source_file"}])
     src_bytes = None
-    if source is not None:
+    src_kind = None
+    work_png = None
+    orig_ext = None
+    if file is None:
+        # A document IS the content (no separate source concept): the bytes
+        # are kept untouched as the final's original and flattened only for
+        # the working copy every consumer reads.
         if role != "final":
-            raise Invalid([{"field": "source", "code": "bad_role",
-                            "message": "an editable source can only ride a final upload"}])
-        src_bytes = source.encode("utf-8")
-        _validate_source(src_bytes)
-    data = await file.read()
+            raise Invalid([{"field": "source_file", "code": "bad_role",
+                            "message": "a document can only be a final upload"}])
+        if source is not None:
+            raise Invalid([{"field": "source", "code": "file_required",
+                            "message": "send the document as source_file"}])
+        data = await source_file.read()
+        src_kind = sources.kind_of(data)
+        try:
+            work_png, _meta = sources.to_png(src_kind, data)
+        except sources.ConvertError as e:
+            raise Invalid([{"field": "source_file", "code": "no_png",
+                            "message": str(e)}])
+        filename = source_file.filename or f"document{sources.SOURCE_EXT[src_kind]}"
+        content_type = "application/octet-stream"
+        orig_ext = sources.SOURCE_EXT[src_kind]
+    else:
+        if source is not None and source_file is not None:
+            raise Invalid([{"field": "source", "code": "both",
+                            "message": "send the source as text or as a file, not both"}])
+        if source is not None or source_file is not None:
+            if role != "final":
+                raise Invalid([{"field": "source", "code": "bad_role",
+                                "message": "an editable source can only ride a final upload"}])
+            src_bytes = (await source_file.read() if source_file is not None
+                         else source.encode("utf-8"))
+            src_kind = sources.kind_of(src_bytes)
+        data = await file.read()
+        filename = file.filename or "upload"
+        content_type = file.content_type or ""
     if len(data) > 25 * 1024 * 1024:
         raise Invalid([{"field": "file", "code": "too_large", "message": "max 25 MB per upload"}])
     if not data:
@@ -195,10 +209,11 @@ async def upload_file(request: Request, asset_id: str,
                 ctx["next_ordinal"] = int(cur.fetchone()[0])
             policy = ctx["config"].get("process_policy", {})
             new_source_rel = (f"{ctx['tab']}/{ctx['subtab']}/sources/"
-                              f"{ctx['name']}.piskel") if src_bytes is not None else None
+                              f"{ctx['name']}{sources.SOURCE_EXT[src_kind]}") if src_bytes is not None else None
             try:
-                fields = uploads.save_upload(ctx, role, data, file.filename or "upload",
-                                             file.content_type or "", policy, retire=retire)
+                fields = uploads.save_upload(ctx, role, data, filename,
+                                             content_type, policy, retire=retire,
+                                             work_png=work_png, orig_ext=orig_ext)
             except uploads.UploadError as e:
                 raise Invalid([{"field": "file", "code": e.code, "message": e.message}])
 
@@ -245,47 +260,142 @@ async def upload_file(request: Request, asset_id: str,
                                                       new_source_rel) if p])
                 raise
     manifests.sync_for_asset(asset_id)
+    # every save pushes the trail; retention then trims what the policy
+    # no longer keeps (PLAN §68)
+    retention.enforce_asset(asset_id)
+    if row is not None and fields.get("archived"):
+        sv = fsstore.split_version(fields["archived"][0][1])
+        if sv:
+            row["version"] = f"v{sv[1]}"
     return row
 
 
-# --------------------------------------------- editable sources (PLAN §53)
+# --------------------------------------------- editable documents (PLAN §53)
+# One content per asset: the editable document is either the final's own
+# original (the current model) or a legacy `assets.source_path` row.
+_DOC_QUERY = """SELECT a.source_path, f.path, f.original_path, f.width, f.height
+                FROM assets a LEFT JOIN LATERAL (
+                  SELECT path, original_path, width, height FROM files
+                   WHERE asset_id = a.id AND role = 'final'
+                   ORDER BY ordinal LIMIT 1) f ON TRUE
+                WHERE a.id = %s"""
+
+
 @router.get("/api/assets/{asset_id}/source")
 def get_source(asset_id: str, request: Request):
-    """The asset's current editable source document (Piskel JSON), as stored."""
+    """The asset's editable document, as stored (Piskel JSON, a Pixelorama
+    .pxo or a Krita .kra). It is the final's original when the asset holds
+    one, or a legacy source row."""
     scopes.require_request(request, scopes.tab_of_asset(asset_id), "view")
     with db.get_conn() as conn, conn.cursor() as cur:
-        cur.execute("SELECT source_path FROM assets WHERE id = %s", (asset_id,))
+        cur.execute(_DOC_QUERY, (asset_id,))
         row = cur.fetchone()
     if not row:
         raise Conflict("asset not found")
-    if not row[0]:
-        raise Conflict("this asset has no editable source")
-    p = fsstore.resolve(row[0])
+    rel = row[0]
+    if not rel and row[2] and sources.kind_from_path(row[2]):
+        rel = row[2]
+    if not rel:
+        raise Conflict("this asset has no editable document")
+    p = fsstore.resolve(rel)
     if not p.is_file():
-        raise Conflict("source row points at a missing path on disk")
-    return FileResponse(p, media_type="application/json",
-                        headers={"cache-control": "no-store"})
+        raise Conflict("the document row points at a missing path on disk")
+    media = "application/json" if p.suffix == ".piskel" else "application/octet-stream"
+    return FileResponse(p, media_type=media,
+                        headers={"cache-control": "no-store",
+                                 "x-source-kind": sources.kind_from_path(rel) or ""})
+
+
+@router.get("/api/assets/{asset_id}/source.png")
+def get_source_png(asset_id: str, request: Request):
+    """A flattened PNG of the asset's document, one row of frames, for
+    thumbnails and for editors that cannot read the stored format. Derivable
+    from Piskel JSON, .pxo and .kra alike. When the document is a legacy
+    source row nothing else changes; when it is the final's original, the
+    final's own working copy is already the flattened image.
+
+    Frame size and count ride response headers (x-frame-*) so a wrapper can
+    slice the sheet without decoding the settings."""
+    scopes.require_request(request, scopes.tab_of_asset(asset_id), "view")
+    with db.get_conn() as conn, conn.cursor() as cur:
+        cur.execute(_DOC_QUERY, (asset_id,))
+        row = cur.fetchone()
+    if not row:
+        raise Conflict("asset not found")
+    src_rel, work_rel, orig_rel, width, height = row
+    headers = {"cache-control": "no-store"}
+    if not src_rel and work_rel:
+        p = fsstore.resolve(work_rel)
+        if not p.is_file():
+            raise Conflict("the game art row points at a missing path on disk")
+        headers.update({"x-source-kind": sources.kind_from_path(orig_rel) or "png",
+                        "x-frame-width": str(width or 0),
+                        "x-frame-height": str(height or 0),
+                        "x-frame-count": "1"})
+        return Response(p.read_bytes(), media_type="image/png", headers=headers)
+    if not src_rel:
+        raise Conflict("this asset has no editable document")
+    p = fsstore.resolve(src_rel)
+    if not p.is_file():
+        raise Conflict("the document row points at a missing path on disk")
+    kind = sources.kind_from_path(src_rel)
+    if kind is None:
+        raise Conflict("unsupported document format")
+    try:
+        png, meta = sources.to_png(kind, p.read_bytes())
+    except sources.ConvertError as exc:
+        raise Invalid([{"field": "source", "code": "no_png",
+                        "message": str(exc)}])
+    headers.update({
+        "x-source-kind": meta["kind"],
+        "x-frame-width": str(meta["width"]),
+        "x-frame-height": str(meta["height"]),
+        "x-frame-count": str(meta["frames"]),
+    })
+    return Response(png, media_type="image/png", headers=headers)
 
 
 @router.put("/api/assets/{asset_id}/source")
 async def put_source(asset_id: str, request: Request):
-    """Save the source only (the editor's 'save'): the final is untouched.
-    Exporting publishes a final and rides the same source in one request."""
+    """Save the source only (the editor's 'save'): the game art is untouched,
+    but the previous source is version-archived first (PLAN §68), so every
+    save pushes the same trail. Identical bytes are a no-op. Exporting
+    publishes a final and rides the same source in one request."""
     scopes.require_request(request, scopes.tab_of_asset(asset_id), "edit")
     data = await request.body()
-    _validate_source(data)
+    kind = sources.kind_of(data)
+    archived: list = []
     with db.get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT 1 FROM assets WHERE id = %s FOR UPDATE", (asset_id,))
             if not cur.fetchone():
                 raise Conflict("asset not found")
             ctx = _ctx_for_asset(cur, asset_id)
-            rel = (f"{ctx['tab']}/{ctx['subtab']}/sources/{ctx['name']}.piskel")
-            uploads._atomic_write(fsstore.resolve(rel), data)
-            cur.execute("UPDATE assets SET source_path = %s, updated_at = now() "
-                        "WHERE id = %s", (rel, asset_id))
+            old_rel = ctx.get("source_path")
+            old_p = fsstore.resolve(old_rel) if old_rel else None
+            if old_p and old_p.is_file() and old_p.read_bytes() == data:
+                return {"ok": True, "path": old_rel, "kind": kind,
+                        "bytes": len(data), "version": None}
+            rel = (f"{ctx['tab']}/{ctx['subtab']}/sources/"
+                   f"{ctx['name']}{sources.SOURCE_EXT[kind]}")
+            if old_rel:
+                archived = uploads.archive_source(ctx["tab"], ctx["subtab"],
+                                                  ctx["name"], old_rel)
+            try:
+                uploads._atomic_write(fsstore.resolve(rel), data)
+                cur.execute("UPDATE assets SET source_path = %s, updated_at = now() "
+                            "WHERE id = %s", (rel, asset_id))
+            except Exception:
+                uploads.undo_replacement(archived, [rel])
+                raise
     manifests.sync_for_asset(asset_id)
-    return {"ok": True, "path": rel, "bytes": len(data)}
+    retention.enforce_asset(asset_id)
+    label = None
+    if archived:
+        sv = fsstore.split_version(archived[0][1])
+        label = f"v{sv[1]}" if sv else None
+    return {"ok": True, "path": rel, "kind": kind, "bytes": len(data),
+            "version": label}
 
 
 @router.delete("/api/assets/{asset_id}/source")
@@ -403,8 +513,9 @@ def patch_file(file_id: str, body: FilePatch, request: Request):
 @router.delete("/api/files/{file_id}")
 def delete_file(file_id: str, request: Request):
     """Working copy + archived original go to library/.deleted/, never vanish.
-    For a final slot its -vN replacement archives follow them (§31): a row
-    deletion is the one destructive action, so it takes the trail with it."""
+    For a final slot its -vN replacement archives (game art, originals and
+    sources) follow them (§31/§68): a row deletion is the one destructive
+    action, so it takes the trail with it."""
     scopes.require_request(request, scopes.tab_of_file(file_id), "edit")
     with db.get_conn() as conn:
         with conn.cursor() as cur:
@@ -415,18 +526,15 @@ def delete_file(file_id: str, request: Request):
             if not row:
                 raise Conflict("file not found")
             fr = dict(zip(cols, row))
-            ctx = _ctx_for_asset(cur, fr["asset_id"])
-            cur.execute("SELECT path, original_path FROM files WHERE id <> %s", (file_id,))
-            exclude = {x for r in cur.fetchall() for x in r if x}
+            trail = (uploads.versions_for_asset(cur, fr["asset_id"])[1]
+                     if fr["role"] == "final" else [])
             cur.execute("DELETE FROM files WHERE id = %s", (file_id,))
     paths = [fsstore.resolve(fr["path"])]
     if fr["original_path"]:
         paths.append(fsstore.resolve(fr["original_path"]))
-    if fr["role"] == "final" and ctx:
-        for e in uploads.slot_versions(ctx["tab"], ctx["subtab"], ctx["name"],
-                                       exclude=exclude):
-            paths.extend(fsstore.resolve(rel) for rel in
-                         (e["path"], e["original_path"]) if rel)
+    for e in trail:
+        paths.extend(fsstore.resolve(rel) for rel in
+                     (e["path"], e["original_path"], e["source_path"]) if rel)
     trashed = fsstore.trash_paths(paths, f"file-{file_id[:8]}")
     manifests.sync_for_asset(fr["asset_id"])
     return {"ok": True, "library_trashed_to": str(trashed) if trashed else None}
@@ -448,101 +556,107 @@ def raw_file(file_id: str, request: Request):
                         headers={"etag": f'"{sha}"', "cache-control": "private, max-age=3600"})
 
 
-# --------------------------------------------------- version archives (§31)
-def _slot_versions(cur, fr: dict) -> list[dict]:
-    """Disk scan of one final slot's -vN siblings, excluding paths tracked
-    by other rows/assets (an asset named `<x>-v1` owns its own files)."""
-    ctx = _ctx_for_asset(cur, fr["asset_id"])
-    cur.execute("SELECT path, original_path FROM files WHERE id <> %s", (fr["id"],))
-    exclude = {x for r in cur.fetchall() for x in r if x}
-    cur.execute("""SELECT source_path FROM assets
-                   WHERE id <> %s AND source_path IS NOT NULL""", (fr["asset_id"],))
-    exclude |= {r[0] for r in cur.fetchall()}
-    return uploads.slot_versions(ctx["tab"], ctx["subtab"], ctx["name"], exclude=exclude)
-
-
-def _final_row(file_id: str):
-    with db.get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                f"""SELECT id, asset_id, role, path, original_path, ext,
-                           width, height, bytes, sha256, approved, ordinal,
-                           source_value_id
-                    FROM files WHERE id::text = %s""", (file_id,))
-            row = cur.fetchone()
-    if not row:
-        raise Conflict("file not found")
-    keys = ("id", "asset_id", "role", "path", "original_path", "ext", "width",
-            "height", "bytes", "sha256", "approved", "ordinal", "source_value_id")
-    fr = dict(zip(keys, row))
-    fr["id"] = str(fr["id"])
-    fr["asset_id"] = str(fr["asset_id"])
-    if fr["role"] != "final":
-        raise Conflict("version archives exist only for final files")
-    return fr
-
-
-@router.get("/api/files/{file_id}/versions")
-def list_versions(file_id: str, request: Request):
-    """The slot's work-progress archive on disk (no DB rows by design):
-    [{n, label, path, original_path, bytes, mtime}] oldest first."""
-    scopes.require_request(request, scopes.tab_of_file(file_id), "view")
-    fr = _final_row(file_id)
-    with db.get_conn() as conn, conn.cursor() as cur:
-        return _slot_versions(cur, fr)
-
-
-def _version_entry(file_id: str, label: str) -> tuple[dict, list[dict]]:
+# ------------------------------------------------ version archives (§31/§68)
+def _label_ok(label: str) -> None:
     if not LABEL_RE.match(label):
         raise Invalid([{"field": "label", "code": "bad_label",
                         "message": "version label must look like v1, v2, ..."}])
-    fr = _final_row(file_id)
+
+
+def _version_entry(asset_id: str, label: str) -> tuple[dict, dict]:
+    _label_ok(label)
     with db.get_conn() as conn, conn.cursor() as cur:
-        versions = _slot_versions(cur, fr)
-    entry = next((e for e in versions if e["label"] == label), None)
+        ctx, versions = uploads.versions_for_asset(cur, asset_id)
+        if ctx is None:
+            raise Conflict("asset not found")
+        entry = next((e for e in versions if e["label"] == label), None)
     if entry is None:
-        raise Conflict(f"no archived version {label} for this file")
-    return fr, entry
+        raise Conflict(f"no archived version {label} for this asset")
+    return ctx, entry
 
 
-@router.get("/api/files/{file_id}/versions/{label}/raw")
-def version_raw(file_id: str, label: str, request: Request):
-    """Serve archived bytes (working copy preferred, original as fallback)."""
-    scopes.require_request(request, scopes.tab_of_file(file_id), "view")
-    _fr, entry = _version_entry(file_id, label)
+@router.get("/api/assets/{asset_id}/versions")
+def list_versions(asset_id: str, request: Request):
+    """The asset's work-progress archive on disk (no DB rows by design):
+    [{n, label, path, original_path, source_path, has_final, bytes, mtime}]
+    oldest first. Needs no game art: a source-only save is a version too."""
+    scopes.require_request(request, scopes.tab_of_asset(asset_id), "view")
+    with db.get_conn() as conn, conn.cursor() as cur:
+        ctx, versions = uploads.versions_for_asset(cur, asset_id)
+    if ctx is None:
+        raise Conflict("asset not found")
+    return versions
+
+
+@router.get("/api/assets/{asset_id}/versions/{label}/raw")
+def version_raw(asset_id: str, label: str, request: Request):
+    """A version as an image: the archived game art when it has one, else the
+    archived source flattened to PNG (every version gets a thumbnail)."""
+    scopes.require_request(request, scopes.tab_of_asset(asset_id), "view")
+    _ctx, entry = _version_entry(asset_id, label)
     rel = entry["path"] or entry["original_path"]
-    p = fsstore.resolve(rel)
-    if not p.is_file():
+    if rel:
+        p = fsstore.resolve(rel)
+        if not p.is_file():
+            raise Conflict("archived version bytes are gone")
+        ext = p.suffix.lstrip(".").lower()
+        return FileResponse(p, media_type=f"image/{'jpeg' if ext == 'jpg' else ext}",
+                            headers={"cache-control": "private, max-age=86400"})
+    src = entry.get("source_path")
+    if not src or not fsstore.resolve(src).is_file():
         raise Conflict("archived version bytes are gone")
-    ext = p.suffix.lstrip(".").lower()
-    return FileResponse(p, media_type=f"image/{'jpeg' if ext == 'jpg' else ext}",
-                        headers={"cache-control": "private, max-age=86400"})
+    kind = sources.kind_from_path(src)
+    if kind is None:
+        raise Conflict("unsupported source format")
+    try:
+        png, _meta = sources.to_png(kind, fsstore.resolve(src).read_bytes())
+    except sources.ConvertError as exc:
+        raise Invalid([{"field": "source", "code": "no_png",
+                        "message": str(exc)}])
+    return Response(png, media_type="image/png",
+                    headers={"cache-control": "private, max-age=86400"})
 
 
-@router.get("/api/files/{file_id}/versions/{label}/source")
-def version_source_raw(file_id: str, label: str, request: Request):
-    """The editable source paired with an archived version, if one exists."""
-    scopes.require_request(request, scopes.tab_of_file(file_id), "view")
-    _fr, entry = _version_entry(file_id, label)
+@router.get("/api/assets/{asset_id}/versions/{label}/source")
+def version_source_raw(asset_id: str, label: str, request: Request):
+    """The editable source document of an archived version, if one exists."""
+    scopes.require_request(request, scopes.tab_of_asset(asset_id), "view")
+    _ctx, entry = _version_entry(asset_id, label)
     rel = entry.get("source_path")
     if not rel or not fsstore.resolve(rel).is_file():
         raise Conflict("this version has no archived source")
-    return FileResponse(fsstore.resolve(rel), media_type="application/json",
+    media = "application/json" if rel.endswith(".piskel") else "application/octet-stream"
+    return FileResponse(fsstore.resolve(rel), media_type=media,
                         headers={"cache-control": "private, max-age=86400"})
 
 
-@router.post("/api/files/{file_id}/versions/{label}/restore")
-def version_restore(file_id: str, label: str, request: Request):
+@router.post("/api/assets/{asset_id}/versions/{label}/restore")
+def version_restore(asset_id: str, label: str, request: Request):
     """Make an archived version current: the present content is version-
-    archived first (the trail keeps growing, §31), then the archive's bytes
-    are copied to the canonical paths — every version stays on disk."""
-    scopes.require_request(request, scopes.tab_of_file(file_id), "edit")
-    fr, entry = _version_entry(file_id, label)
+    archived first (the trail keeps growing), then the archive's bytes are
+    copied to the canonical paths - every version stays on disk. A
+    source-only version restores the source and leaves the game art alone."""
+    scopes.require_request(request, scopes.tab_of_asset(asset_id), "edit")
+    _label_ok(label)
+    row = None
     with db.get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT 1 FROM files WHERE id = %s FOR UPDATE", (file_id,))
-            cur.execute("SELECT 1 FROM assets WHERE id = %s FOR UPDATE", (fr["asset_id"],))
-            ctx = _ctx_for_asset(cur, fr["asset_id"])
+            cur.execute("SELECT 1 FROM assets WHERE id = %s FOR UPDATE", (asset_id,))
+            if not cur.fetchone():
+                raise Conflict("asset not found")
+            ctx, versions = uploads.versions_for_asset(cur, asset_id)
+            entry = next((e for e in versions if e["label"] == label), None)
+            if entry is None:
+                raise Conflict(f"no archived version {label} for this asset")
+            file_id = None
+            if entry.get("path") or entry.get("original_path"):
+                cur.execute("""SELECT id FROM files
+                               WHERE asset_id = %s AND role = 'final' AND ordinal = 1""",
+                            (asset_id,))
+                fin = cur.fetchone()
+                if not fin:
+                    raise Conflict("this asset has no game art row to restore into")
+                file_id = fin[0]
             try:
                 fields = uploads.restore_version(ctx["tab"], ctx["subtab"],
                                                  ctx["name"], entry,
@@ -550,26 +664,105 @@ def version_restore(file_id: str, label: str, request: Request):
             except uploads.UploadError as e:
                 raise Invalid([{"field": "version", "code": e.code, "message": e.message}])
             try:
-                approvals.revoke_file_if_approved(cur, file_id)
-                cur.execute(
-                    """UPDATE files SET path=%s, original_path=%s, ext=%s, width=%s,
-                              height=%s, bytes=%s, sha256=%s, approved=false,
-                              approved_by=NULL, updated_at=now()
-                       WHERE id=%s""",
-                    (fields["path"], fields["original_path"], fields["ext"], fields["width"],
-                     fields["height"], fields["bytes"], fields["sha256"], file_id))
+                if fields.get("path"):
+                    approvals.revoke_file_if_approved(cur, file_id)
+                    cur.execute(
+                        """UPDATE files SET path=%s, original_path=%s, ext=%s, width=%s,
+                                  height=%s, bytes=%s, sha256=%s, approved=false,
+                                  approved_by=NULL, updated_at=now()
+                           WHERE id=%s""",
+                        (fields["path"], fields["original_path"], fields["ext"],
+                         fields["width"], fields["height"], fields["bytes"],
+                         fields["sha256"], file_id))
                 if fields.get("source_path") or ctx.get("source_path"):
                     cur.execute("UPDATE assets SET source_path = %s, updated_at = now() "
-                                "WHERE id = %s",
-                                (fields.get("source_path"), fr["asset_id"]))
-                cur.execute(f"SELECT {ROW_COLS} FROM files WHERE id = %s", (file_id,))
-                cols = [d.name for d in cur.description]
-                row = dict(zip(cols, cur.fetchone()))
+                                "WHERE id = %s", (fields.get("source_path"), asset_id))
+                row = {"asset_id": asset_id, "restored": label,
+                       "source_path": fields.get("source_path")}
+                if fields.get("path"):
+                    cur.execute(f"SELECT {ROW_COLS} FROM files WHERE id = %s", (file_id,))
+                    cols = [d.name for d in cur.description]
+                    row.update(dict(zip(cols, cur.fetchone())))
             except Exception:
                 uploads.undo_replacement(
                     fields["archived"],
-                    [p for p in (fields["path"], fields["original_path"],
+                    [p for p in (fields.get("path"), fields.get("original_path"),
                                  fields.get("source_path")) if p])
                 raise
-    manifests.sync_for_asset(fr["asset_id"])
+    manifests.sync_for_asset(asset_id)
+    retention.enforce_asset(asset_id)
     return row
+
+
+@router.delete("/api/assets/{asset_id}/versions/{label}")
+def version_delete(asset_id: str, label: str, request: Request):
+    """Trash ONE archived version (its game art, original and source) to
+    library/.deleted/. Numbers are never reused downward or renumbered: the
+    next save is max+1."""
+    scopes.require_request(request, scopes.tab_of_asset(asset_id), "edit")
+    _label_ok(label)
+    with db.get_conn() as conn, conn.cursor() as cur:
+        # the row lock keeps a concurrent save from archiving while we move
+        cur.execute("SELECT 1 FROM assets WHERE id = %s FOR UPDATE", (asset_id,))
+        if not cur.fetchone():
+            raise Conflict("asset not found")
+        ctx, versions = uploads.versions_for_asset(cur, asset_id)
+        entry = next((e for e in versions if e["label"] == label), None)
+        if entry is None:
+            raise Conflict(f"no archived version {label} for this asset")
+        paths = [fsstore.resolve(rel) for rel in
+                 (entry["path"], entry["original_path"], entry["source_path"]) if rel]
+        trashed = fsstore.trash_paths(paths, f"version-{ctx['name']}-{label}")
+    return {"ok": True, "label": label,
+            "library_trashed_to": str(trashed) if trashed else None}
+
+
+class RetentionBody(BaseModel):
+    retention: dict | None = None   # null clears the override (inherit)
+
+
+@router.get("/api/assets/{asset_id}/retention")
+def get_retention(asset_id: str, request: Request):
+    """The global policy, this asset's override (null = inherit) and the
+    effective result (PLAN §68)."""
+    scopes.require_request(request, scopes.tab_of_asset(asset_id), "view")
+    with db.get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT version_retention::text FROM assets WHERE id = %s",
+                    (asset_id,))
+        row = cur.fetchone()
+        if not row:
+            raise Conflict("asset not found")
+        global_cfg = retention.load_global(cur)
+        import json
+        override = json.loads(row[0]) if row[0] else None
+    return {"global": global_cfg, "override": override,
+            "effective": retention.merge(global_cfg, override)}
+
+
+@router.put("/api/assets/{asset_id}/retention")
+def put_retention(asset_id: str, body: RetentionBody, request: Request):
+    """Set or clear this asset's override. Raising the limits only needs
+    files.write; anything that may purge more needs files.delete."""
+    scopes.require_request(request, scopes.tab_of_asset(asset_id), "edit")
+    if body.retention is not None:
+        problems = retention.validate(body.retention)
+        if problems:
+            raise Invalid([{"field": "retention", "code": "invalid",
+                            "message": p} for p in problems])
+    with db.get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM assets WHERE id = %s FOR UPDATE", (asset_id,))
+            if not cur.fetchone():
+                raise Conflict("asset not found")
+            old = retention.effective_for(cur, asset_id)
+            new = retention.merge(retention.load_global(cur), body.retention)
+            if retention.may_reduce(old, new):
+                auth.require(request, "files.delete")
+            else:
+                auth.require(request, "files.write")
+            cur.execute("UPDATE assets SET version_retention = %s, updated_at = now() "
+                        "WHERE id = %s",
+                        (Json(body.retention) if body.retention is not None else None,
+                         asset_id))
+    applied = retention.enforce_asset(asset_id)
+    return {"ok": True, "effective": new, "purged": applied["purged"]}

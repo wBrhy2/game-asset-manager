@@ -10,3 +10,5 @@ docs/
 .pytest_cache/
 piskel/node_modules/
 piskel/dest/
+pixelorama/build/
+pixelorama/.godot/

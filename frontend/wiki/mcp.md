@@ -13,7 +13,7 @@ XML import) stays REST/UI-only.
   app, one session manager per app lifespan).
 - **Auth:** HTTP Basic with any GAM account. The seeded
   `GAM_USER` / `GAM_PASSWORD` pair is just the first admin. Create a
-  dedicated agent user on Settings → Users and give it only the permission
+  dedicated agent user on Utilities → Users and give it only the permission
   keys the agent needs. A browsing agent needs none. An anonymous `/mcp`
   request gets `401` with a `WWW-Authenticate: Basic` challenge.
 - **Stdio bridge:** for clients that can only spawn a local process:
@@ -35,13 +35,13 @@ XML import) stays REST/UI-only.
 
 ## Tool inventory
 
-63 tools, mirroring the REST surface:
+64 tools, mirroring the REST surface:
 
 | Area | Tools |
 |---|---|
 | Structure | `list_tabs`, `create_tab`, `create_subtab` (kind + `entry_fields` in one call) |
 | Assets | `create_asset`, `get_asset`, `set_description`, `set_target_size`, `set_done`, `approve` (file or capability) |
-| Files | `upload_file` (base64), `list_files`, `search_files` (library-wide, labelled), `get_file_raw_url`, `list_file_versions` / `get_file_version_raw_url` / `restore_file_version` (the replacement trail) |
+| Files | `upload_file` (base64), `list_files`, `search_files` (library-wide, labelled), `get_file_raw_url`, `list_versions` / `get_version_raw_url` / `restore_version` / `delete_version` (the asset's replacement trail) |
 | Objects | `search_objects` (tabs/subtabs/assets by name, labelled with kind + ref), `get_object` (resolve one obj_id), `search_library` (global search: names, labels, paths, descriptions and notes; `*` wildcard; `target` scopes one level; `filters=[{field, value}]` narrows on any field of `GET /api/search/fields`, e.g. `capability.payload`), `list_assets` (walk a subtab), `list_links` (cross-object obj_ref relationship map with `segment_kind` / `field_path` / `source_type_name` / `dangling` filters). These are the obj_ref target reads |
 | Capabilities | `add_capability` (type by name or builtin key), `set_payload` |
 | Values | `list_vocab`, `get_vocab`, `mint_vocab` (register a game var before use, with its `kind` (`int` (default) \| `string` \| `bool`) plus optional `note` and `description`), `rename_vocab` (cascades payloads + mirrors), `set_vocab_type` (re-type an unused var, 409 while in use), `set_vocab_note` / `set_vocab_description` (human comments on a value / namespace), `delete_vocab` (refuses built-ins and in-use). `list_vocab`/`get_vocab` are the unfiltered views. The Values screen's `?manageable=1` option (which hides the built-in rows of the structural namespaces `event_segment_kind` / `play_direction` / `text_format`) is a UI concern, not a tool parameter |
@@ -79,12 +79,16 @@ Hard conventions (violations are rejected, do not fight them):
 - Script outputs land as previews; adopt_preview replaces the final (the old
   one is version-archived), add_image_as_reference adds the preview to the
   asset's image list WITHOUT touching the final.
-- Replacements are never destructive: a re-uploaded or adopted
-  final keeps its superseded working copy + original on disk as
-  <name>-vN.* siblings; the DB always points at the versionless canonical
-  name. list_file_versions reads the trail, get_file_version_raw_url views
-  one, restore_file_version makes an old version current (archiving today's
-  as the next vN).
+- Replacements are never destructive: a re-uploaded or adopted final keeps
+  its superseded working copy + original on disk as <name>-vN.* siblings;
+  the DB always points at the versionless canonical name. Every save pushes
+  the same trail, document saves included (a document is asset content too),
+  and an asset can have document-only versions. list_versions reads the trail,
+  get_version_raw_url views one, restore_version makes an old version
+  current (archiving today's as the next vN), delete_version trashes ONE
+  version to library/.deleted/. Numbers are never reused downward: the next
+  save is max+1. Retention (Settings -> version retention, per-asset
+  override) can auto-purge old versions by count/age rules or a storage cap.
 - Blank subtabs are entry tables: their entries are capability instances of
   the subtab-owned type; define fields once at creation
   (create_subtab entry_fields=[{key,type,...}]).
@@ -107,7 +111,7 @@ Hard conventions (violations are rejected, do not fight them):
   mutation needs the permission key the route demands (403 "permission
   denied - this account lacks: <key>"). Prefer a dedicated agent account:
   a browsing agent gets zero permission boxes, a building agent only the
-  keys it needs. GET /api/perms lists the registry. The Settings Users
+  keys it needs. GET /api/perms lists the registry. The Utilities > Users
   screen mints accounts.
 - Event flow rows may point at a library OBJECT (tab, subtab or asset)
   with a target field: the payload stores {"obj_id": uuid}; find ids via
@@ -124,7 +128,7 @@ Hard conventions (violations are rejected, do not fight them):
   one level, and filters=[{field, value}] narrows on any field listed by
   GET /api/search/fields (capability.payload searches capability data).
   The narrow reads search_objects / search_files stay for pickers.
-- Remote collaborator access runs through a tailscale sidecar ( that stays inert until two consents hold: hardened
+- Remote collaborator access runs through a tailscale sidecar that stays inert until two consents hold: hardened
   passwords and the Settings remote-access switch. No host file exists
   and no service restart is needed. get_remote_status (needs
   users.manage) reports the enrollment state, nothing more. This server
@@ -161,7 +165,7 @@ Hard conventions (violations are rejected, do not fight them):
 Full documentation ships in the app's Manual: pages at
 /wiki/overview.md, /wiki/concepts.md, /wiki/storage.md, /wiki/db-schema.md,
 /wiki/json-outputs.md, /wiki/api.md, /wiki/scripts.md, /wiki/mcp.md,
-/wiki/ops.md on this server's origin.
+/wiki/ops.md, /wiki/codes.md on this server's origin.
 ```
 
 In practice, beyond that text:

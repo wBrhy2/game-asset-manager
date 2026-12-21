@@ -6,7 +6,7 @@ import psycopg2
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
-from .. import approvals, auth, db, fsstore, manifests, scopes, uploads
+from .. import approvals, auth, db, fsstore, manifests, retention, scopes, uploads
 from ..deps import Conflict, Invalid
 
 router = APIRouter()
@@ -258,6 +258,7 @@ def adopt_as_final(file_id: str):
                        "archived_previous_to": archived_prev[0][1] if archived_prev else None,
                        **fields}
     manifests.sync_for_asset(src["asset_id"])
+    retention.enforce_asset(src["asset_id"])
     return out
 
 

@@ -331,6 +331,16 @@ def rebuild_run(job: dict) -> tuple[bool, str, dict]:
     return ok, logline, report
 
 
+def retention_sweep(job: dict) -> tuple[bool, str, dict]:
+    """Apply version retention to every asset (PLAN §68) after a global
+    policy change."""
+    from . import retention
+
+    summary = retention.sweep(heartbeat=lambda: _heartbeat(job["id"]))
+    return True, (f"retention: {summary['versions_purged']} version(s) "
+                  f"purged on {summary['assets_purged']} asset(s)"), summary
+
+
 HANDLERS = {"godot_render": godot_render, "python_render": python_render,
             "export": export_run, "bulk_reset": bulk_reset,
-            "rebuild": rebuild_run}
+            "rebuild": rebuild_run, "retention_sweep": retention_sweep}

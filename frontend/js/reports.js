@@ -348,7 +348,7 @@ window.GAMReports = (() => {
     rendering = rendering.then(async () => {
       host.innerHTML = "";
       const head = el(`<div class="row rep-head"></div>`);
-      const h = el(`<h2>Completion report</h2>`);
+      const h = el(`<h2>Completion reports</h2>`);
       const hint = el(`<span class="dim">approval counts across assets, files and capabilities</span>`);
       head.append(h, hint);
       host.append(head);

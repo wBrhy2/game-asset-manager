@@ -40,12 +40,16 @@ Hard conventions (violations are rejected, do not fight them):
 - Script outputs land as previews; adopt_preview replaces the final (the old
   one is version-archived), add_image_as_reference adds the preview to the
   asset's image list WITHOUT touching the final.
-- Replacements are never destructive (PLAN §31): a re-uploaded or adopted
-  final keeps its superseded working copy + original on disk as
-  <name>-vN.* siblings; the DB always points at the versionless canonical
-  name. list_file_versions reads the trail, get_file_version_raw_url views
-  one, restore_file_version makes an old version current (archiving today's
-  as the next vN).
+- Replacements are never destructive: a re-uploaded or adopted final keeps
+  its superseded working copy + original on disk as <name>-vN.* siblings;
+  the DB always points at the versionless canonical name. Every save pushes
+  the same trail, document saves included (a document is asset content too),
+  and an asset can have document-only versions. list_versions reads the trail,
+  get_version_raw_url views one, restore_version makes an old version
+  current (archiving today's as the next vN), delete_version trashes ONE
+  version to library/.deleted/. Numbers are never reused downward: the next
+  save is max+1. Retention (Settings -> version retention, per-asset
+  override) can auto-purge old versions by count/age rules or a storage cap.
 - Blank subtabs are entry tables: their entries are capability instances of
   the subtab-owned type; define fields once at creation
   (create_subtab entry_fields=[{key,type,...}]).
@@ -68,7 +72,7 @@ Hard conventions (violations are rejected, do not fight them):
   mutation needs the permission key the route demands (403 "permission
   denied - this account lacks: <key>"). Prefer a dedicated agent account:
   a browsing agent gets zero permission boxes, a building agent only the
-  keys it needs. GET /api/perms lists the registry. The Settings Users
+  keys it needs. GET /api/perms lists the registry. The Utilities > Users
   screen mints accounts.
 - Event flow rows may point at a library OBJECT (tab, subtab or asset)
   with a target field: the payload stores {"obj_id": uuid}; find ids via
@@ -123,7 +127,7 @@ Hard conventions (violations are rejected, do not fight them):
 Full documentation ships in the app's Manual: pages at
 /wiki/overview.md, /wiki/concepts.md, /wiki/storage.md, /wiki/db-schema.md,
 /wiki/json-outputs.md, /wiki/api.md, /wiki/scripts.md, /wiki/mcp.md,
-/wiki/ops.md on this server's origin.
+/wiki/ops.md, /wiki/codes.md on this server's origin.
 """
 
 # the ASGI app of THIS process (set by main.py at import time via init_app)
@@ -322,31 +326,43 @@ async def get_file_raw_url(ctx: Context, file_id: str) -> str:
 
 
 @server.tool()
-async def list_file_versions(ctx: Context, file_id: str) -> str:
-    """A final file's replacement archive on disk (PLAN §31): every superseded
-    upload survives as <name>-vN siblings, newest last. No DB rows; labels
-    feed get_file_version_raw_url / restore_file_version."""
-    return await _get(ctx, f"/api/files/{file_id}/versions")
+async def list_versions(ctx: Context, asset_id: str) -> str:
+    """An asset's replacement archive on disk (PLAN §68): every superseded
+    save survives as <name>-vN siblings, newest last, source-only ones
+    included. No DB rows; labels feed get_version_raw_url / restore_version /
+    delete_version."""
+    return await _get(ctx, f"/api/assets/{asset_id}/versions")
 
 
 @server.tool()
-async def get_file_version_raw_url(ctx: Context, file_id: str, label: str) -> str:
-    """Direct URL for an archived version's bytes (label: 'v1', 'v2', ...)."""
+async def get_version_raw_url(ctx: Context, asset_id: str, label: str) -> str:
+    """Direct URL for an archived version as an image (label: 'v1', 'v2', ...).
+    A version without game art serves its source flattened to PNG."""
     if not re.match(r"^v\d+$", label or ""):
         raise ToolError("label must look like v1, v2, ...")
     request = ctx.request_context.request
     base = str(request.base_url).rstrip("/") if request else ""
-    return f"{base}/api/files/{file_id}/versions/{label}/raw"
+    return f"{base}/api/assets/{asset_id}/versions/{label}/raw"
 
 
 @server.tool()
-async def restore_file_version(ctx: Context, file_id: str, label: str) -> str:
-    """Make archived version N the current final again: today's content is
+async def restore_version(ctx: Context, asset_id: str, label: str) -> str:
+    """Make archived version N the current content again: today's content is
     first archived as the next -vN, then the archive's bytes are restored.
+    A source-only version restores the source and leaves the game art.
     Nothing is ever destroyed."""
     if not re.match(r"^v\d+$", label or ""):
         raise ToolError("label must look like v1, v2, ...")
-    return await _req(ctx, "POST", f"/api/files/{file_id}/versions/{label}/restore")
+    return await _req(ctx, "POST", f"/api/assets/{asset_id}/versions/{label}/restore")
+
+
+@server.tool()
+async def delete_version(ctx: Context, asset_id: str, label: str) -> str:
+    """Trash ONE archived version (its game art, original and source) to
+    library/.deleted/. Numbers are never renumbered; the next save is max+1."""
+    if not re.match(r"^v\d+$", label or ""):
+        raise ToolError("label must look like v1, v2, ...")
+    return await _req(ctx, "DELETE", f"/api/assets/{asset_id}/versions/{label}")
 
 
 # ---------------------------------------------------------------- objects

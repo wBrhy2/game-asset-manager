@@ -9,9 +9,9 @@
 |---|---|---|
 | `db` | `postgres:16-alpine` | never published, healthcheck `pg_isready`, data in `./data/postgres` |
 | `init-permissions` | same CI image | one-shot, runs as root: creates `library/`, `output/` and the runtime folders when missing and gives them to `APP_UID:APP_GID`. The app waits for it and then runs as that user |
-| `app` | CI image `ghcr.io/wbrhy2/game-asset-manager:main` | **never builds**, port mapping literal `8420:8420`, `pull_policy: always` like every service sharing the image, runs as `APP_UID:APP_GID` |
+| `app` | CI image `ghcr.io/wbrhy2/game-asset-manager:main` | **never builds**, port mapping from the `x-host-port` anchor (long syntax, `8420` by default), `pull_policy: always` like every service sharing the image, runs as `APP_UID:APP_GID` |
 | `mdns` | same CI image | **never builds**, `network_mode: host`, no volumes. The announcer sidecar announces `gam-<stack>.local`. Silence it with `GAM_MDNS=off` or by dropping the service |
-| `remote-init` | same CI image | one-shot: copies the Tailscale entry script and serve config from the image into the `remoteconf` named volume. No host folder to prepare |
+| `remote-init` | same CI image | one-shot: copies the Tailscale entry script from the image into the `remoteconf` named volume. No host folder to prepare |
 | `tailscale` | `tailscale/tailscale:stable` | starts with every `up`, **inert until two consents hold**: hardened passwords and the Settings toggle. The collaborator sidecar joins YOUR tailnet and serves the app over TLS, with no host port, no shipped keys and no host file to create |
 
 First launch needs no host setup. `init-permissions` runs the script
@@ -56,7 +56,7 @@ its YAML do not reach the repo's folders. Use absolute paths.
 
 | Var | Default | Purpose |
 |---|---|---|
-| `GAM_USER` / `GAM_PASSWORD` | `gam` / `gam` | seeds the FIRST admin account (permissions `*`) when the `users` table is empty. Afterwards accounts live in the database and are managed under Settings → Users |
+| `GAM_USER` / `GAM_PASSWORD` | `gam` / `gam` | seeds the FIRST admin account (permissions `*`) when the `users` table is empty. Afterwards accounts live in the database and are managed under Utilities → Users |
 | `GAM_LIBRARY_ROOT` | `/srv/gam/library` | library bind folder |
 | `GAM_OUTPUT_ROOT` | `/srv/gam/output` | export target |
 | `GAM_RUNNER_ROOT` | `app/runner` | minimal Godot runner project |
@@ -75,7 +75,7 @@ its YAML do not reach the repo's folders. Use absolute paths.
 | `PROJECT_MODE` | `2775` | mode `init-permissions` sets on the top data folders |
 
 Sign-in defaults are a convenience for a LAN box. Sign in with the seed,
-then give the admin a real username and password: Settings → Users (the app
+then give the admin a real username and password: Utilities → Users (the app
 keeps a warning banner up while `must_change` is set). After the first
 startup, `GAM_USER` / `GAM_PASSWORD` in the environment no longer matter.
 The `users` table is the source, and the db-dump export includes it.
@@ -133,7 +133,7 @@ same credentials and the same permission checks.
   password change or rename. The library folder structure never carries
   account identity, so accounts change freely without touching files.
 
-![Settings Users card](img/m11-settings-users.png)
+![The Users screen](img/m11-settings-users.png)
 
 ## Network posture: LAN only
 
@@ -204,10 +204,12 @@ container-to-container traffic. Container-to-host traffic is what
 `ports:` publishing is for, so the serve path keeps working.
 
 Two caveats ride on that path. The mapping must stay bound on the host
-interface: the shipped `8420:8420` qualifies, a loopback-only bind like
-`127.0.0.1:8420:8420` would not carry gateway traffic. And moving the
-port means editing three places that must agree: the mapping, the proxy
-target in `remote/tailscale-serve.json`, and `GAM_MDNS_PORT`.
+interface: the shipped mapping from the `x-host-port` anchor qualifies,
+a loopback-only bind like `127.0.0.1:8420:8420` would not carry gateway
+traffic. The port itself is
+set in one place, the `x-host-port` anchor at the top of
+`docker-compose.yml`: the mapping, both mDNS announcements and the
+sidecar's serve target all read it.
 
 Troubleshooting: the card says "starting" while the sidecar has not
 produced a report yet. Check that both `remote-init` and `tailscale`
@@ -222,7 +224,7 @@ starts on its own when the missing consent lands.
 
 1. Make a free tailnet at tailscale.com. MagicDNS + HTTPS (both default
    on) give the node its browser-openable ts.net name.
-2. Change any default-password account (banner, or Settings -> Users).
+2. Change any default-password account (banner, or Utilities -> Users).
    This clears the first consent.
 3. Settings -> Network: turn on "Allow remote access" and confirm.
    Within a few seconds the card shows a one-time Tailscale login link.
@@ -230,8 +232,8 @@ starts on its own when the missing consent lands.
    approval, an admin confirms the node there too.
 5. The card then shows **enrolled** plus the collaborators' address:
    **`https://gam-<stack>.<tailnet>.ts.net`** (TLS certificate issued
-   by serve, no host port published, Funnel pinned off in
-   `remote/tailscale-serve.json`).
+   by serve, no host port published, Funnel explicitly turned off by
+   the sidecar wrapper).
 6. Collaborators install the Tailscale client, sign into the tailnet you
    invited them to, and open that URL. Access control is your tailnet's:
    the default policy allows it. A tighter ACL can restrict tcp/443 on
@@ -261,7 +263,7 @@ The sidecar's own settings, none needed by default:
 | `TS_AUTHKEY` | empty | headless path only. The wrapper reads it once, the app never sees it |
 | `TS_HOSTNAME` | `gam-<stack>` | tailnet node name, mirrors the mDNS naming |
 | `TS_USERSPACE` | `true` | proxy-only networking, no tun device |
-| `TS_SERVE_CONFIG` | `/opt/gam/remote/tailscale-serve.json` | the serve proxy + `AllowFunnel: false` |
+| `GAM_SERVE_PORT` | `8420` (compose passes the `x-host-port` anchor) | the app's published host port the serve proxy targets |
 | `GAM_REMOTE_REPORT` | `/opt/gam/runtime/remote` | where the wrapper mirrors state (host: `./data/runtime/remote`) |
 
 Only `users.manage` accounts may read `GET /api/remote/status`.
@@ -283,10 +285,12 @@ deliberately to both.
 built-in `/mcp` endpoint), Godot 4.7 stable
 headless in `/opt/godot/` (Xvfb + mesa so SubViewport renders work, and the
 build verifies a canary render), ImageMagick + ffmpeg, the runner
-project, the frontend shell, and the Piskel editor built from `piskel/` in
-a `node:22-slim` stage (its static output lands in `frontend/piskel/`,
-Node never ships). `app/`, `frontend/`, and `remote/` are COPYed in. The
-GAM frontend itself has no build step. The CI image does not carry
+project, the frontend shell, and two editor forks built into the image:
+Piskel from `piskel/` in a `node:22-slim` stage (static output lands in
+`frontend/piskel/`, Node never ships) and Pixelorama from `pixelorama/` in
+a Godot stage (the web export lands in `frontend/pixelorama/`, the build
+toolchain never ships). `app/`, `frontend/`, and `remote/` are COPYed in.
+The GAM frontend itself has no build step. The CI image does not carry
 `scripts/`.
 
 ## GitLab CI

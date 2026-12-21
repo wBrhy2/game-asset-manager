@@ -240,7 +240,7 @@ def _infer_payload(tab: str, sub: str) -> dict:
                 if st:
                     seen[rd.name]["files"].append(st)
 
-    # editable sources (PLAN §53): sources/<asset>.piskel attaches to the asset
+    # editable sources (PLAN §53): sources/<asset>.<ext> attaches to the asset
     # of the same name (a -vN archive rides with its canonical, §31 rule). A
     # source with no image left still becomes an asset so the edit is not lost.
     sources_dir = base / "sources"

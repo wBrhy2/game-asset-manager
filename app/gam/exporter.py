@@ -27,7 +27,7 @@ from pathlib import Path
 from PIL import Image
 
 from . import config, db, fsstore, refs, validation
-from . import codes
+from . import codes, sources
 
 MANIFEST_VERSION = 1
 DEFAULT_OPTIONS = {
@@ -182,7 +182,7 @@ def load_scope(scope: dict) -> list[dict]:
     base_select = """SELECT t.id AS tab_id, t.name AS tab, s.id AS sub_id,
                             s.name AS sub, s.kind, s.display, s.config,
                             a.id AS asset_id, a.name, a.description, a.done,
-                            a.target_w, a.target_h
+                            a.target_w, a.target_h, a.source_path
                      FROM tabs t JOIN subtabs s ON s.tab_id = t.id
                      JOIN assets a ON a.subtab_id = s.id
                      {where}
@@ -224,10 +224,34 @@ def load_scope(scope: dict) -> list[dict]:
         s["assets"].append({**{k: r[k] for k in ("name", "description", "done",
                                                  "target_w", "target_h")},
                             "id": r["asset_id"],
+                            "source_path": r["source_path"],
                             "files": files_by.get(r["asset_id"], []),
                             "caps": caps_by.get(r["asset_id"], []),
                             "floorplan": fp_by.get(str(r["asset_id"]))})
     return [t for t in tabs.values()]
+
+
+def _derive_documents(tabs: list, warnings: list) -> None:
+    """An asset whose content is a document (no PNG final) still exports:
+    flatten the document once and hang the bytes on the asset, so every
+    consumer below reads the same field. The stored document is untouched."""
+    for t in tabs:
+        for s in t["subtabs"].values():
+            for a in s["assets"]:
+                rel = a.pop("source_path", None)
+                if not rel or any(f["role"] == "final" for f in a["files"]):
+                    continue
+                try:
+                    png, meta = sources.to_png(sources.kind_from_path(rel),
+                                               fsstore.resolve(rel).read_bytes())
+                except (sources.ConvertError, OSError, ValueError) as exc:
+                    warnings.append({
+                        "at": f"{t['name']}/{s['name']}/{a['name']}",
+                        "code": "document_png",
+                        "message": f"the document could not be flattened: {exc}"})
+                    continue
+                a["derived_png"] = png
+                a["derived_size"] = [meta["width"], meta["height"]]
 
 
 def build_plan(scope: dict, options: dict) -> tuple[dict, list, list]:
@@ -238,6 +262,7 @@ def build_plan(scope: dict, options: dict) -> tuple[dict, list, list]:
     entries: dict[str, dict] = {}   # out_path -> plan entry
 
     tabs = load_scope(scope)
+    _derive_documents(tabs, warnings)
     for t in tabs:
         for s in t["subtabs"].values():
             used: set[str] = set()
@@ -246,7 +271,7 @@ def build_plan(scope: dict, options: dict) -> tuple[dict, list, list]:
                 for e in errs:
                     errors.append({**e, "at": f"{t['name']}/{s['name']}/{a['name']}"})
                 fin = next((f for f in a["files"] if f["role"] == "final"), None)
-                if fin:
+                if fin or a.get("derived_png"):
                     out = f"assets/{t['name']}/{s['name']}/{a['name']}.png"
                     low = out.lower()
                     if low in used:
@@ -257,11 +282,22 @@ def build_plan(scope: dict, options: dict) -> tuple[dict, list, list]:
                     target = None
                     if opts["resize"] and a["target_w"] and a["target_h"]:
                         target = [a["target_w"], a["target_h"]]
-                    entries[out] = {"kind": "asset", "source": fin["path"],
-                                    "source_sha": fin["sha256"], "target": target,
-                                    "resample": opts["resample"],
-                                    "approved": fin["approved"],
-                                    "native": [fin["width"], fin["height"]]}
+                    if fin:
+                        entries[out] = {"kind": "asset", "source": fin["path"],
+                                        "source_sha": fin["sha256"], "target": target,
+                                        "resample": opts["resample"],
+                                        "approved": fin["approved"],
+                                        "native": [fin["width"], fin["height"]]}
+                    else:
+                        # the document IS the content: flatten at export time,
+                        # and treat the rendered result as approved (a document
+                        # has no separate review flag)
+                        entries[out] = {"kind": "asset", "inline": a["derived_png"],
+                                        "source_sha": _sha(a["derived_png"]),
+                                        "target": target,
+                                        "resample": opts["resample"],
+                                        "approved": True,
+                                        "native": a["derived_size"]}
                 elif s["kind"] == "image":
                     msg = {"at": f"{t['name']}/{s['name']}/{a['name']}",
                            "code": "missing_final", "message": "no final art"}
@@ -347,7 +383,7 @@ def build_animations(tabs) -> bytes:
                 if not strip:
                     continue
                 fin = next((f for f in a["files"] if f["role"] == "final"), None)
-                if not fin:
+                if not fin and not a.get("derived_png"):
                     continue
                 sp = strip["payload"]
                 rec = {"src": f"assets/{t['name']}/{s['name']}/{a['name']}.png",
@@ -468,22 +504,23 @@ def build_texts(tabs, opts: dict | None = None) -> dict[str, bytes]:
 
 def _asset_locators(tabs) -> dict:
     """asset id -> {ref: 'Tab/Sub/Asset', file: export path|null}. `file` is
-    only set for assets inside this export scope that have a final, so a
-    generated importer never points at art the run did not write."""
-    exported = {str(a["id"]) for t in tabs for s in t["subtabs"].values()
-                for a in s["assets"]}
+    only set for assets inside this export scope that actually wrote a PNG
+    (a final, or a flattened document), so a generated importer never points
+    at art the run did not write."""
+    exported_png = {f"assets/{t['name']}/{s['name']}/{a['name']}.png"
+                    for t in tabs for s in t["subtabs"].values() for a in s["assets"]
+                    if any(f["role"] == "final" for f in a["files"])
+                    or a.get("derived_png")}
     out: dict[str, dict] = {}
     with db.get_conn() as conn, conn.cursor() as cur:
         cur.execute(
-            """SELECT a.id::text, t.name, s.name, a.name,
-                      EXISTS (SELECT 1 FROM files f
-                              WHERE f.asset_id = a.id AND f.role = 'final') AS has_final
+            """SELECT a.id::text, t.name, s.name, a.name
                FROM assets a JOIN subtabs s ON s.id = a.subtab_id
                JOIN tabs t ON t.id = s.tab_id""")
-        for aid, tn, sn, an, has_final in cur.fetchall():
+        for aid, tn, sn, an in cur.fetchall():
+            path = f"assets/{tn}/{sn}/{an}.png"
             out[aid] = {"ref": f"{tn}/{sn}/{an}",
-                        "file": (f"assets/{tn}/{sn}/{an}.png"
-                                 if aid in exported and has_final else None)}
+                        "file": path if path in exported_png else None}
     return out
 
 
@@ -709,8 +746,10 @@ def diff_plan(plan: dict, prior: dict | None) -> dict:
 
 
 def write_asset_file(entry: dict, staging: Path, out_rel: str) -> bytes:
-    src = fsstore.resolve(entry["source"])
-    data = src.read_bytes()
+    if entry.get("inline") is not None:
+        data = entry["inline"]  # derived content (a flattened document)
+    else:
+        data = fsstore.resolve(entry["source"]).read_bytes()
     if entry.get("target"):
         with Image.open(io.BytesIO(data)) as img:
             fmt = img.format

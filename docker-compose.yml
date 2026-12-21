@@ -2,7 +2,70 @@ name: gam
 
 x-gam-image: &gam-image ghcr.io/wbrhy2/game-asset-manager:main
 
+# The published host port, in ONE place. The app always listens on 8420
+# inside the container; this anchor is the host side (change it for a
+# second instance on the same machine). The port mapping, both mDNS
+# announcements and the Tailscale serve proxy read it.
+x-host-port: &host-port "8420"
+
 services:
+  # The main GAM service. Everything else is its dependency or companion.
+  app:
+    # The app image is built and pushed to this registry path by GitLab CI.
+    # This compose file never builds it. Every service sharing this image
+    # uses pull_policy: always, the same rule back-life adopted when it
+    # moved its init script into the CI build. A plain up then always
+    # fetches the newest CI build, so a stale cached tag can never run an
+    # init service whose baked scripts predate the compose file.
+    #   docker compose up -d          # start and update in one step
+    # To pin a specific build, change the tag below to the short-sha tag CI
+    # pushes (e.g. :abc1234). A pinned tag with pull_policy: always still
+    # resolves to that exact build.
+    image: *gam-image
+    pull_policy: always
+    restart: unless-stopped
+    # Runs as the host user init-permissions fixed the folders for.
+    # HOME points at the runtime bind so headless Godot (run by script
+    # capabilities) has a writable home for its user dir.
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    depends_on:
+      db:
+        condition: service_healthy
+      init-permissions:
+        condition: service_completed_successfully
+    ports:
+      # host side from x-host-port (top of this file), container side fixed
+      - target: 8420
+        published: *host-port
+    environment:
+      # Sign-in is gam/gam by default. Add GAM_USER / GAM_PASSWORD lines here
+      # to change them.
+      GAM_LIBRARY_ROOT: /srv/gam/library
+      GAM_OUTPUT_ROOT: /srv/gam/output
+      HOME: /srv/gam/data/home
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: gam
+      DB_USER: gam
+      DB_PASSWORD: gam-local-db-pass
+      # mDNS advertisement (PLAN §23): the mdns service below (same image,
+      # host network) announces this instance as "GAM-<stack name>" at
+      # "gam-<stack name>.local". COMPOSE_PROJECT_NAME is the stack name
+      # you spun up (OMV Compose / docker compose set it). The app reads
+      # these only to report its name/URL in /api/meta; it does not bind
+      # multicast itself (the bridge cannot reach the LAN). GAM_MDNS_PORT is
+      # the anchored host port.
+      # Set GAM_MDNS=off to disable; GAM_MDNS_ROLE=self to announce from
+      # the app instead (single-container host-network installs).
+      GAM_NAME: ${COMPOSE_PROJECT_NAME:-gam}
+      GAM_MDNS_PORT: *host-port
+    volumes:
+      # The library is a plain folder so files survive any DB loss.
+      - ./library:/srv/gam/library
+      - ./output:/srv/gam/output
+      # runtime scratch (Godot canary renders, etc.), easy to inspect from the host
+      - ./data/runtime:/srv/gam/data
+
   db:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -45,60 +108,6 @@ services:
       - ./output:/data/output
       - ./data/runtime:/data/runtime
 
-  app:
-    # The app image is built and pushed to this registry path by GitLab CI.
-    # This compose file never builds it. Every service sharing this image
-    # uses pull_policy: always, the same rule back-life adopted when it
-    # moved its init script into the CI build. A plain up then always
-    # fetches the newest CI build, so a stale cached tag can never run an
-    # init service whose baked scripts predate the compose file.
-    #   docker compose up -d          # start and update in one step
-    # To pin a specific build, change the tag below to the short-sha tag CI
-    # pushes (e.g. :abc1234). A pinned tag with pull_policy: always still
-    # resolves to that exact build.
-    image: *gam-image
-    pull_policy: always
-    restart: unless-stopped
-    # Runs as the host user init-permissions fixed the folders for.
-    # HOME points at the runtime bind so headless Godot (run by script
-    # capabilities) has a writable home for its user dir.
-    user: "${APP_UID:-1000}:${APP_GID:-1000}"
-    depends_on:
-      db:
-        condition: service_healthy
-      init-permissions:
-        condition: service_completed_successfully
-    ports:
-      - "8420:8420"
-    environment:
-      # Sign-in is gam/gam by default. Add GAM_USER / GAM_PASSWORD lines here
-      # to change them.
-      GAM_LIBRARY_ROOT: /srv/gam/library
-      GAM_OUTPUT_ROOT: /srv/gam/output
-      HOME: /srv/gam/data/home
-      DB_HOST: db
-      DB_PORT: "5432"
-      DB_NAME: gam
-      DB_USER: gam
-      DB_PASSWORD: gam-local-db-pass
-      # mDNS advertisement (PLAN §23): the mdns service below (same image,
-      # host network) announces this instance as "GAM-<stack name>" at
-      # "gam-<stack name>.local". COMPOSE_PROJECT_NAME is the stack name
-      # you spun up (OMV Compose / docker compose set it). The app reads
-      # these only to report its name/URL in /api/meta; it does not bind
-      # multicast itself (the bridge cannot reach the LAN). Keep
-      # GAM_MDNS_PORT in sync with the host side of the mapping below.
-      # Set GAM_MDNS=off to disable; GAM_MDNS_ROLE=self to announce from
-      # the app instead (single-container host-network installs).
-      GAM_NAME: ${COMPOSE_PROJECT_NAME:-gam}
-      GAM_MDNS_PORT: "8420"      # keep in sync with the literal mapping
-    volumes:
-      # The library is a plain folder so files survive any DB loss.
-      - ./library:/srv/gam/library
-      - ./output:/srv/gam/output
-      # runtime scratch (Godot canary renders, etc.), easy to inspect from the host
-      - ./data/runtime:/srv/gam/data
-
   # The LAN name-announcer (PLAN §23): same image, host networking, no
   # volumes, one command. mDNS is link-local multicast and a bridge
   # container's announcements never cross to the LAN, so this companion
@@ -119,19 +128,19 @@ services:
     working_dir: /srv/gam/app
     environment:
       GAM_NAME: ${COMPOSE_PROJECT_NAME:-gam}
-      GAM_MDNS_PORT: "8420"      # keep in sync with app's published port
+      GAM_MDNS_PORT: *host-port
     command: ["python", "-m", "gam.mdns"]
 
-  # PLAN §38: product payload for the sidecar. The entry script and serve
-  # config live in the image (Dockerfile COPY), and this one-shot service
-  # writes them into a named volume. A pasted YAML therefore works on any
-  # host with no ./remote folder to prepare first. The tailscale service
-  # cannot start until this succeeds.
+  # PLAN §38: product payload for the sidecar. The entry script lives in the
+  # image (Dockerfile COPY), and this one-shot service writes it into a named
+  # volume. A pasted YAML therefore works on any host with no ./remote
+  # folder to prepare first. The tailscale service cannot start until this
+  # succeeds.
   remote-init:
     image: *gam-image
     pull_policy: always
     restart: "no"
-    command: ["/bin/sh", "-c", "mkdir -p /opt/gam/remote && cp /srv/gam/remote/gam-tailscale-entry.sh /srv/gam/remote/tailscale-serve.json /opt/gam/remote/"]
+    command: ["/bin/sh", "-c", "mkdir -p /opt/gam/remote && cp /srv/gam/remote/gam-tailscale-entry.sh /opt/gam/remote/"]
     volumes:
       - remoteconf:/opt/gam/remote
 
@@ -153,17 +162,14 @@ services:
   # the app to read (the app never touches the key or the tunnel itself).
   # Network isolation (PLAN §37): the sidecar joins ONLY the "remote"
   # network, never the default one. It proxies to the app through the
-  # host-gateway address (the already-published 8420), so no container
+  # host-gateway address (the anchored host port), so no container
   # that shares a network with app or db can reach the sidecar, and code
   # run by capability scripts inside the app gets no route, no DNS name
-  # and no SOCKS proxy on the tunnel. The serve proxy target
-  # (remote/tailscale-serve.json) uses host.docker.internal:8420 - if you
-  # relocate the app's published port, edit that file to match, like the
-  # GAM_MDNS_PORT sync above. `tailscale serve` proxies to your tailnet
-  # over TLS at https://gam-<stack>.<tailnet>.ts.net. No host port is
-  # published and Funnel (public internet) is pinned off in
-  # remote/tailscale-serve.json. Everyone through the tunnel faces the
-  # same app sign-in and permission checks as LAN colleagues - tailnet
+  # and no SOCKS proxy on the tunnel. `tailscale serve` proxies to your
+  # tailnet over TLS at https://gam-<stack>.<tailnet>.ts.net. No host port
+  # is published, and Funnel (public internet) is explicitly turned off by
+  # the wrapper on every start. Everyone through the tunnel faces the same
+  # app sign-in and permission checks as LAN colleagues - tailnet
   # membership is only the outer gate.
   tailscale:
     image: tailscale/tailscale:stable
@@ -188,7 +194,8 @@ services:
       TS_HOSTNAME: gam-${COMPOSE_PROJECT_NAME:-gam}
       TS_STATE_DIR: /var/lib/tailscale
       TS_USERSPACE: "true"
-      TS_SERVE_CONFIG: /opt/gam/remote/tailscale-serve.json
+      # the serve proxy target's port (anchored at the top of this file)
+      GAM_SERVE_PORT: *host-port
       GAM_REMOTE_REPORT: /opt/gam/runtime/remote
     volumes:
       - ./data/tailscale:/var/lib/tailscale

@@ -14,6 +14,9 @@
   applies whenever the save pipeline writes a working copy (upload,
   transform/reset, adopt). Subtab folders are created under `library/`
   with the subtab.
+- The sort select at the right of the subtab bar only changes what you
+  see (manual order, name A-Z or Z-A, most assets, kind), remembered per
+  browser. The shared stored order is never rewritten.
 ![Subtab bar with kind labels and menu buttons](img/m02-subtab-bar.png)
 
 ![Gallery display subtab with icon assets](img/r09-gallery-display.png)
@@ -21,14 +24,24 @@
 - An asset has a name, description, sort order and a `done` review
   checkbox. It can also carry a target size (`target_w`/`target_h`,
   0 < n ≤ 16384, NULL = native).
-- An asset's final art is one slot. Replacing it is never destructive.
+- An asset's game art is one slot. Replacing it is never destructive.
   The superseded working copy and original stay on disk as
   `<name>-v1.*`, `-v2.*`, and so on beside the canonical file, and the DB keeps
-  pointing at the versionless name. The asset row's `versions:` strip
-  under the image cycles the preview through them. It can restore any one,
-  which archives the current content as the next version.
+  pointing at the versionless name.
+- Every save pushes the same trail. A source save archives the previous
+  source too, so a version can hold game art, a source, or both, and the
+  source is asset content like any other (it flattens to PNG whenever a
+  preview is needed). The asset row's `versions:` strip cycles the preview
+  through them, restores any one (the current content is archived as the
+  next version first) or trashes just that one. Numbers are never reused
+  downward: the next save is the highest + 1.
+- Retention can trim the trail (Settings, Version retention, with a per-asset
+  override from the versions strip): keep rules by count and age, optionally
+  scoped to versions holding game art or a source, combined with ANY or ALL,
+  plus an optional per-asset storage cap. Purged versions move to
+  `.deleted/`, never hard-erased.
 
-![Version strip under a final with the restore button](img/m07-version-strip.png)
+![Version strip under the game art with the restore button](img/m07-version-strip.png)
 
 ![Restore version confirmation dialog](img/m08-restore-dialog.png)
 
@@ -52,7 +65,10 @@
 - Renaming anything moves the corresponding `library/` path inside the
   same DB transaction.
 
-## Capabilities: types and instances
+## Blueprints: types and instances
+
+The Utilities menu calls the type manager **Blueprints** (the API and the
+database keep the name `capability`).
 
 A **capability type** describes a form: a name, `cardinality`
 (`one` or `many`), a `field_schema` (ordered typed field definitions)
@@ -66,7 +82,7 @@ A **capability instance** (a "+" click on an asset) attaches a labeled
 type's schema by the same rules server-side and client-side. Instances
 carry `approved` and `sort_order`. Uniqueness: `(asset, type, label)`.
 
-- **Global types** are created in the Capabilities screen. Built-ins are
+- **Global types** are created in the Blueprints screen. Built-ins are
   delete-protected but fully editable.
 - **Owned types** belong to one subtab (`owner_subtab_id`) and are
   deleted with it. A blank subtab always owns a `many` entries type (its rows are
@@ -78,7 +94,7 @@ carry `approved` and `sort_order`. Uniqueness: `(asset, type, label)`.
   blank record type). Art built-ins show on image subtabs only. Text
   body and tags show everywhere.
 
-![Capabilities screen listing built-in and custom types](img/r06-capabilities.png)
+![Blueprints screen listing built-in and custom types](img/r06-capabilities.png)
 
 ![Capability type designer editing the custom quest type](img/m23-capability-designer.png)
 
@@ -116,7 +132,7 @@ grid along rows, or down columns when `vertical`. A run that hits the
 sheet edge continues in the next row or column, and past the last cell
 it wraps back to the start. The info line under the canvas states that
 traversal (`→ horizontal` / `↓ vertical`). `⊞ detect size` measures the
-final image against the current grid and fills `Frame size` for you.
+game art image against the current grid and fills `Frame size` for you.
 
 ![Sprite strip viewer playing a frame from the grid](img/r02-animation-viewer.png)
 
@@ -126,32 +142,85 @@ final image against the current grid and fills `Frame size` for you.
 
 ![Vertical strip with direction set](img/m11b-strip-direction.png)
 
-### Pixel editing in Piskel
+### Pixel editing in Piskel and Pixelorama
 
-The final art row's pencil button opens the asset in a Piskel editor served
-by the same app (`/piskel-edit.html?asset=<id>`). What you edit is the
-asset's **editable source**, a `.piskel` document that keeps layers,
-frames, fps and palette, not a flattened PNG. It reopens with every layer
-and frame intact.
+The game art row's pencil opens the asset in one of two pixel-art editors
+served by the same app: Piskel at `/piskel-edit.html?asset=<id>` or
+Pixelorama at `/pixelorama-edit.html?asset=<id>`. With no default set, a
+dialog asks which one each time. The Image editor card in Settings stores a
+default per account (ask each time, Piskel or Pixelorama), so it follows you
+to other devices. The `+ new` button in the game art header is always there,
+even on an asset with no files yet: it opens the same chooser, and the
+editor starts a blank canvas at the asset's target size (32x32 when unset).
 
-- Opening order: the saved source first. If there is none, the final PNG
-  is loaded, and an asset with `sprite_strip` settings is split into frames
-  with that same grid math. Otherwise the image opens as one frame.
-- Saving follows Piskel's own split, with a SAVE TO GAM SERVER section in
-  the save menu. Save as .piskel writes the editable source and leaves the
-  final alone (a draft can be ahead of the published art). Save
-  spritesheet as .png renders the current framesheet as the asset's final
-  art through the normal non-destructive upload, and the previous final
-  plus its source become `-vN` together. Save frame as .png does the same
-  with only the frame in view. The columns and rows fields are the export panel's
-  spritesheet layout, one value shown in both places.
-- The export panel keeps Piskel's native behavior: it downloads the file
-  (PNG sheet with your chosen layout, GIF, ZIP, C file).
-- After Save spritesheet as .png you are asked whether to update the sprite strip
+An asset has ONE content: the stored file. It can be a PNG, or an editor
+document (`.piskel`, `.pxo` or `.kra`) kept as-is with every layer, frame and
+palette. The server also renders a flattened PNG of it, which is what
+thumbnails and exports use.
+
+- Each editor reads its own format: Piskel reads `.piskel`, Pixelorama reads
+  `.pxo`. When the stored document is another format, the editor opens a
+  flattened PNG copy instead (one row of frames, rendered by the server on
+  demand), with a note in the status line. The thumbnail in the editor
+  chooser and in the asset row is that same copy.
+- Saving from an editor uploads its document as the asset's content. The
+  previous content becomes a version and the flattened PNG is regenerated.
+  Ctrl+S in Piskel and Save in Pixelorama both do this.
+- Opening order: the stored document first. If there is none, the image is
+  loaded, and an asset with `sprite_strip` settings is split into frames with
+  that same grid math. An asset with nothing at all opens blank.
+- In Piskel, the SAVE TO GAM SERVER section of the save menu mirrors this:
+  Save as .piskel uploads the document, Save spritesheet as .png uploads the
+  rendered sheet instead. Both keep the old content as a version. Save frame
+  as .png does the same with only the frame in view. The columns and rows
+  fields are the export panel's spritesheet layout, one value shown in both
+  places.
+- In Pixelorama, Save uploads the `.pxo`, and the GAM menu's Publish game art
+  to GAM renders the animation as one horizontal framesheet, uploads it as
+  the image (previous versions archive), and then asks the sprite strip
+  question.
+- The export panels keep each editor's native behavior: files download.
+- After a spritesheet publish you are asked whether to update the sprite strip
   settings to match the saved sheet (frame size, count, rows).
 
-The editor is a fork kept in `piskel/` and built into the image, so no
-Node toolchain is needed on your machine.
+Both editors are forks kept in `piskel/` and `pixelorama/` and built into the
+image, so neither toolchain is needed on your machine. GAM is normally served
+over plain HTTP on the LAN, where Pixelorama runs without audio (browsers only
+expose the audio worklet in a secure context). Reach GAM over HTTPS or
+localhost and sound works too.
+
+### Desktop painting with Krita
+
+Krita runs on your own machine, not in the browser, so GAM talks to it through
+an optional plugin in the release's `krita-addon/` folder. Install it into
+Krita's `pykrita` folder and enable it in Krita's Python Plugin Manager (the
+steps are in that folder's README), then give it the GAM server URL and your
+account once.
+
+The plugin adds GAM actions to Krita's menu:
+
+- **Open from server** lists tabs, subtabs and assets with a preview. It takes
+  the advisory checkout and opens the asset's document: a `.kra` directly, any
+  other format as its flattened PNG copy.
+- **Save to GAM** uploads the document and its flattened PNG in one request.
+  The previous version is archived.
+- **Rename asset** renames it in GAM (its files move with it), and **release
+  checkout** frees the advisory lock. Closing the document releases it too.
+
+### Working together
+
+The asset screen refreshes itself: every few seconds it asks the server for a
+cheap library fingerprint and, when something changed, re-reads the view and
+re-renders only what differs. It pauses while a dialog is open, a field has
+focus or you just clicked, so an automatic update never eats input.
+
+Each asset row carries one lock chip. Opened in an editor, the asset is
+checked out for you (renewed while the editor window stays open, released
+when it closes). The chip reads "check out" when free and "🔒 name" while
+held. Clicking a held chip asks for confirmation and then cancels the
+check-out, whoever holds it - the holder is warned they may still be
+editing. This is a soft lock: it coordinates people, it does not block
+saving, and it expires on its own two minutes after the last heartbeat.
 
 ### Tags
 
@@ -445,7 +514,7 @@ one transaction. Never hand-edit payloads to rename a variable.
 ## Subtab templates
 
 `subtab_templates` store a name, kind and `field_schema`. Saved from a
-subtab's menu (snapshot of its owned schema) or the Capabilities screen,
+subtab's menu (snapshot of its owned schema) or the Blueprints screen,
 they apply at subtab creation via `template_id`. They never mutate
 existing subtabs.
 
@@ -476,10 +545,10 @@ server-decided verdicts. With rules saved, each row carries
 Every flip of a review flag is appended to `approval_events` with its
 timestamp, actor and grouping context (tab, subtab, asset, capability
 type, file role). Content replacements that invalidate an approval (a new
-final upload, a version restore, adopting a preview) log the revoke with
+game art upload, a version restore, adopting a preview) log the revoke with
 no actor. Rebuild repairs restore state without logging.
 
-Utilities → Completion reads it through `GET /api/reports/completion`.
+Utilities → Completion reports reads it through `GET /api/reports/completion`.
 Current completion is always shown. Picking a period adds gained/lost/net
 and a rate per group, a bucketed series with cumulative net, and an as-of
 snapshot rebuilt from the latest decision per entity. Events written by
@@ -541,7 +610,7 @@ See [On-disk layout](storage.md) for the trash mechanics and
 
 Sign-in is multi-user. The first startup seeds one admin account from
 `GAM_USER`/`GAM_PASSWORD`. That admin then creates everyone else on
-Settings → Users. Passwords are salted PBKDF2 hashes in the `users` table.
+Utilities → Users. Passwords are salted PBKDF2 hashes in the `users` table.
 The environment pair stops mattering after the seed.
 
 Permissions are per-account checkboxes, not fixed roles. Eighteen keys
@@ -570,7 +639,7 @@ inside that tab. Area permissions still apply, and deletes still need the
 matching delete key. Export preview/run is limited to all-tabs accounts.
 New accounts start with no tab access.
 
-![Settings Users card with the permission model](img/m11-settings-users.png)
+![The Users screen with the permission model](img/m11-settings-users.png)
 
 The rules that make this predictable:
 

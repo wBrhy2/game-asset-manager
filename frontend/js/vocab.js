@@ -221,8 +221,8 @@ window.GAMVocab = (() => {
         <input class="vs-new-value" placeholder="first value" maxlength="64">
         <input class="vs-new-desc" placeholder="what is this table for? (optional)" maxlength="200">
         <button class="ghost plus vs-new-btn">create</button></div>
-      <p class="dim vs-why">A namespace is the option list a capability's
-        vocab/tags field points at: pick this name in the capability
+      <p class="dim vs-why">A namespace is the option list a blueprint's
+        vocab/tags field points at: pick this name in the blueprint
         designer and its dropdowns read the values you register here.
         Forms can also mint values inline, so nothing must be pre-created.</p></div>`);
     const name = $(".vs-new-name", card), value = $(".vs-new-value", card),
@@ -263,7 +263,7 @@ window.GAMVocab = (() => {
     if (!data.length) {
       container.appendChild(el(`<div class="card"><h3>Values</h3>
         <p class="dim">No vocabulary namespaces registered yet. They appear
-        when a capability type or template declares a vocab field, when you
+        when a blueprint or template declares a vocab field, when you
         describe one below, or when you create one with its first value.
         A namespace is the option list that vocab/tags fields point at.</p></div>`));
     }

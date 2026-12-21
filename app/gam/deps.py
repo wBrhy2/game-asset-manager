@@ -98,7 +98,7 @@ def move_asset_files(conn, cur, asset_id: str, tab: str, sub_old: str, sub_new: 
         # <name_new>-vN.*, except paths another row tracks (real-asset names)
         old_base = fsstore.subtab_dir(tab, sub_old)
         new_base = fsstore.subtab_dir(tab, sub_new)
-        for bucket in ("finals", "originals"):
+        for bucket in ("finals", "originals", "sources"):
             d = old_base / bucket
             if not d.is_dir():
                 continue

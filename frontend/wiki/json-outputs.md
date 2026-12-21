@@ -122,7 +122,7 @@ Empty scope = everything. Defaults:
 ```
 
 - `resample`: `nearest` | `lanczos` | `bilinear`.
-- `strict_finals`: image assets with no final become errors instead of warnings.
+- `strict_finals`: image assets with no game art become errors instead of warnings.
 - `prune`: files no longer in the plan move from `output/` to `.archive/`.
 - `respect_hand_edits`: the divergence guard. Files in `output/` whose
   current sha256 differs from the last manifest's `output_sha` are left
@@ -161,8 +161,10 @@ The record of exactly what the last run wrote.
 
 `files[].kind` is `asset` (resized final), `reference`, `preview`, or
 `registry`. `target` is null when exported at native size. Approval does
-NOT gate `assets/`: every asset with a final exports (the `approved`
-field is informational). Approval only gates the `animations.json`
+NOT gate `assets/`: every asset with content exports (the `approved`
+field is informational). An asset whose content is a document exports its
+flattened PNG, recorded as `approved: true` because a document has no
+separate review flag. Approval only gates the `animations.json`
 registry. Only current working copies ever ship: the library's `-vN`
 replacement archives have no DB rows and stay out of every
 output tree. The `tabs`

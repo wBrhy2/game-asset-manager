@@ -8,7 +8,7 @@ window.GAMExport = (() => {
   const OPT_KEY = "gam-export-opts";
   // [key, label, default]  (defaults mirror exporter.DEFAULT_OPTIONS)
   const OPT_DEFS = [
-    ["resize", "resize finals to typed target size", true],
+    ["resize", "resize game art to typed target size", true],
     ["include_refs", "copy reference art", false],
     ["include_previews", "copy generated previews", false],
     ["emit_text", "emit text/*.json (bodies + entries)", true],
@@ -21,7 +21,7 @@ window.GAMExport = (() => {
     ["emit_codes", "emit codes/*.json (key catalogs + verifier material)", true],
     ["emit_godot_codes", "ship godot/gam_codes.gd (code verifier + redeem UI)", true],
     ["emit_db_dump", "emit db-dump.json (full relational dump)", false],
-    ["strict_finals", "block export when any image asset lacks a final", false],
+    ["strict_finals", "block export when any image asset lacks game art", false],
     ["prune", "move stale output files (gone from the library) to archive", false],
     ["respect_hand_edits", "don't overwrite files hand-edited in output/ (report conflicts)", true],
   ];

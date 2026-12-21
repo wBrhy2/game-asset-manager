@@ -10,6 +10,7 @@ const S = {
   subId: null,
   assets: [],
   expanded: new Set(),   // asset ids whose row body stays open across renders
+  drawerId: null,        // asset the drawer shows (the change poll re-renders it)
   screen: "tabs",
 };
 
@@ -113,7 +114,113 @@ function flash(el, msg, isError = false) {
 }
 
 const rawUrl = f => `/api/files/${f.id}/raw?t=${encodeURIComponent(f.updated_at || f.sha256 || "")}`;
-const openPiskel = a => window.open(`/piskel-edit.html?asset=${encodeURIComponent(a.id)}`, "_blank");
+/* save an image file to disk under a readable name (the raw endpoint serves
+   it inline, so the anchor's download attribute is what forces the save) */
+function downloadFile(f, filename) {
+  const a = document.createElement("a");
+  a.href = rawUrl(f);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+/* ---------------------------------------------------- editor choice (§65) */
+const EDITOR_PAGES = {
+  piskel: a => `/piskel-edit.html?asset=${encodeURIComponent(a.id)}`,
+  pixelorama: a => `/pixelorama-edit.html?asset=${encodeURIComponent(a.id)}`,
+};
+const EDITOR_LABEL = { piskel: "Piskel", pixelorama: "Pixelorama" };
+/* Which stored source format each editor reads natively. Anything else
+   opens as a flattened PNG copy (§67): the wrapper converts on boot. */
+const EDITOR_READS = { piskel: [".piskel"], pixelorama: [".pxo"] };
+const editorPref = () => (S.me && S.me.prefs && S.me.prefs.editor) || "prompt";
+const sourceExt = a => {
+  const fin = (a.files || []).find(f => f.role === "final");
+  const p = (a.source_path || (fin && fin.original_path) || "").toLowerCase();
+  return p.slice(p.lastIndexOf("."));
+};
+const readsSource = (kind, a) =>
+  !a.source_path || (EDITOR_READS[kind] || []).includes(sourceExt(a));
+
+function launchEditor(kind, a) {
+  window.open(EDITOR_PAGES[kind](a), "_blank");
+}
+
+function incompatibleModal(kind, a) {
+  const ext = sourceExt(a);
+  modal(`<h3>${EDITOR_LABEL[kind]} cannot open this file</h3>
+    <img class="src-thumb" src="/api/assets/${a.id}/source.png" alt="">
+    <p>The stored file is a <code>${esc(ext)}</code> document, and
+    ${EDITOR_LABEL[kind]} cannot read that format.</p>
+    <p class="dim">GAM can make a flattened PNG copy and open that instead.
+    Saving from ${EDITOR_LABEL[kind]} then replaces it with a
+    ${kind === "piskel" ? ".piskel" : ".pxo"} document (the old one joins the
+    version trail).</p>
+    <div class="row">
+      <button id="ed-flat">Open the PNG copy</button>
+      <button class="ghost" id="ed-cancel">Cancel</button>
+    </div>`,
+    m => {
+      $("#ed-flat", m).onclick = () => { closeModal(); launchEditor(kind, a); };
+      $("#ed-cancel", m).onclick = closeModal;
+    });
+}
+
+function openEditor(a) {
+  const pref = editorPref();
+  if (pref !== "prompt") {
+    if (!readsSource(pref, a)) return incompatibleModal(pref, a);
+    return launchEditor(pref, a);
+  }
+  const hasSource = !!a.source_path;
+  modal(`<h3>Edit ${esc(a.name)}</h3>
+    <p class="dim">Choose the pixel-art editor for this asset.</p>
+    ${hasSource ? `<img class="src-thumb" src="/api/assets/${a.id}/source.png" alt="">` : ""}
+    <div class="row">
+      <button id="ed-piskel">Piskel</button>
+      <button id="ed-pixelorama">Pixelorama</button>
+      <button class="ghost" id="ed-cancel">Cancel</button>
+    </div>`,
+    m => {
+      $("#ed-piskel", m).onclick = () => {
+        closeModal();
+        readsSource("piskel", a) ? launchEditor("piskel", a) : incompatibleModal("piskel", a);
+      };
+      $("#ed-pixelorama", m).onclick = () => {
+        closeModal();
+        readsSource("pixelorama", a) ? launchEditor("pixelorama", a) : incompatibleModal("pixelorama", a);
+      };
+      $("#ed-cancel", m).onclick = closeModal;
+    });
+}
+
+/* -------------------------------------------------- checkouts (PLAN §66) */
+/* One chip carries the whole advisory lock: "check out" when free, "🔒 name"
+   while held. Clicking a held chip asks before cancelling it - any writer can
+   cancel, the holder is only warned. The TTL frees abandoned checkouts. */
+function checkoutChip(a) {
+  const co = a.checkout;
+  if (!co) {
+    if (!can("files.write") || !canEditTab()) return null;
+    const b = el(`<button class="chip lock-chip"
+      title="hold this asset while you edit it (advisory)">check out</button>`);
+    b.onclick = async () => {
+      try { await jget(`/api/assets/${a.id}/checkout`, "POST"); }
+      catch (err) { alert(err.message); }
+      await loadTabs();
+    };
+    return b;
+  }
+  const mine = co.username === (S.me && S.me.username);
+  const b = el(`<button class="chip lock-chip held"
+    title="${escAttr(co.username)} checked this out - click to cancel">🔒 ${esc(co.username)}${mine ? " (you)" : ""}</button>`);
+  b.onclick = () => confirmDialog(
+    `Cancel the check-out on <b>${esc(a.name)}</b>? <b>${esc(co.username)}</b>
+     may still be editing it.`,
+    async () => { await jget(`/api/assets/${a.id}/checkout/release`, "POST"); await loadTabs(); },
+    "Cancel check-out");
+  return b;
+}
 
 /* ------------------------------------------------- permissions (PLAN §33) */
 /* The server decides (gam/perms.py policy table). The UI only avoids
@@ -222,17 +329,89 @@ function passwordDialog() {
 }
 
 /* ------------------------------------------------------------------ load */
-async function loadTabs(keep = true) {
-  [S.tabs, S.counts] = await Promise.all([api("/api/tabs"), api("/api/counts")]);
-  if (!keep || !S.tabs.some(t => t.id === S.tabId)) {
+/* Keep the selection valid after a re-read (a tab or subtab may be gone). */
+function fixSelection() {
+  if (!S.tabs.some(t => t.id === S.tabId)) {
     S.tabId = S.tabs[0]?.id ?? null;
     S.subId = null;
   }
   const tab = S.tabs.find(t => t.id === S.tabId);
   if (tab && !tab.subtabs.some(s => s.id === S.subId)) S.subId = tab.subtabs[0]?.id ?? null;
+}
+
+async function loadTabs(keep = true) {
+  [S.tabs, S.counts] = await Promise.all([api("/api/tabs"), api("/api/counts")]);
+  if (!keep) {
+    S.tabId = null;
+    S.subId = null;
+  }
+  fixSelection();
   renderNav();
   await loadAssets();
 }
+
+/* PLAN §66: live view. One opaque revision is polled; when it changed, the
+ * view re-reads its data and re-renders ONLY what actually differs, so
+ * another browser, an agent or an editor save appears without a manual
+ * refresh. Skipped while a dialog is open, a field has focus, or the user
+ * just interacted (an auto re-render must never eat a click). */
+let lastRev = null;
+let lastActivity = 0;
+for (const ev of ["pointerdown", "keydown", "wheel", "touchstart"]) {
+  document.addEventListener(ev, () => { lastActivity = Date.now(); },
+    { capture: true, passive: true });
+}
+
+function revisionIdle() {
+  if (document.hidden || !S.me) return false;
+  if (!$("#modal-backdrop").classList.contains("hidden")) return false;
+  const tag = document.activeElement && document.activeElement.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return false;
+  return Date.now() - lastActivity > 1500;
+}
+
+async function pollRevision() {
+  if (!revisionIdle()) return;
+  let rev;
+  try { rev = (await jget("/api/revision")).rev; } catch { return; }
+  if (lastRev === null) { lastRev = rev; return; }
+  if (rev === lastRev) return;
+  lastRev = rev;
+  try { await softRefresh(); } catch { /* the next poll retries */ }
+}
+
+async function softRefresh() {
+  const drawerId = S.drawerId;
+  const oldTabs = JSON.stringify(S.tabs);
+  const oldCounts = JSON.stringify(S.counts);
+  const oldAssets = JSON.stringify(S.assets);
+  const oldDrawer = drawerId ? JSON.stringify(S.assets.find(x => x.id === drawerId)) : null;
+  [S.tabs, S.counts] = await Promise.all([api("/api/tabs"), api("/api/counts")]);
+  fixSelection();
+  S.assets = S.subId ? await api(`/api/subtabs/${S.subId}/assets`) : [];
+  const tabsChanged = JSON.stringify(S.tabs) !== oldTabs ||
+                      JSON.stringify(S.counts) !== oldCounts;
+  const assetsChanged = JSON.stringify(S.assets) !== oldAssets;
+  if (tabsChanged) renderNav();
+  if (assetsChanged) renderAssets();
+  if (drawerId && !$("#drawer").classList.contains("hidden")) {
+    const now = S.assets.find(x => x.id === drawerId);
+    if (!now) closeModal();
+    else if (JSON.stringify(now) !== oldDrawer) openDrawer(now);
+  }
+  if (tabsChanged || assetsChanged) {
+    const info = $("#toolbar-info");
+    if (info) {
+      info.textContent = "updated from the server";
+      setTimeout(() => {
+        if (info.textContent === "updated from the server") info.textContent = "";
+      }, 2500);
+    }
+  }
+}
+
+setInterval(pollRevision, 5000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) pollRevision(); });
 
 /* --------------------------------------------------------------- screens */
 function showScreen(name) {
@@ -241,8 +420,8 @@ function showScreen(name) {
   $all(".screen").forEach(s => s.classList.toggle("hidden", s.id !== "screen-" + S.screen));
   $all(".screen-btn").forEach(b => b.classList.toggle("active", b.dataset.screen === S.screen));
   $("#utilities-btn")?.classList.toggle("active",
-    ["capabilities", "values", "links", "export", "settings", "jobs", "codes"]
-      .includes(S.screen));
+    [...document.querySelectorAll("#utilities-menu .screen-btn")]
+      .some(b => b.dataset.screen === S.screen));
   if (S.screen !== "tabs" && window.SCREENS[S.screen])
     window.SCREENS[S.screen].render($("#screen-" + S.screen));
   permFilter($("#screen-" + S.screen) || document);   // §33
@@ -258,7 +437,7 @@ async function loadAssets() {
 function subMeter(sid) {
   const c = S.counts.subtabs[sid] || { total: 0, done_px: 0, total_px: 0 };
   const pct = c.total_px ? Math.round(100 * c.done_px / c.total_px) : (c.total ? 0 : 0);
-  return `<span class="meter" title="${c.with_final}/${c.total} finals · ${pct}% px"><i style="width:${pct}%"></i></span>`;
+  return `<span class="meter" title="${c.with_final}/${c.total} game art · ${pct}% px"><i style="width:${pct}%"></i></span>`;
 }
 
 /* One full tab per arrow tap: arrows span the tab height and step the strip
@@ -340,12 +519,25 @@ function renderNav() {
   wireTabScroll(nav, $("#tab-prev"), $("#tab-next"));
 }
 
+/* ------------------------------------------------------ subtab sort (view) */
+/* A display order for the subtab chips, remembered per browser. The stored
+   order in the DB is untouched: "manual order" is the one everyone shares. */
+const SUB_SORTS = {
+  manual: () => 0,   // server order (sort_order); the sort is stable
+  name: (a, b) => a.name.localeCompare(b.name),
+  name_desc: (a, b) => b.name.localeCompare(a.name),
+  assets: (a, b) => (b.asset_count || 0) - (a.asset_count || 0)
+                    || a.name.localeCompare(b.name),
+  kind: (a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name),
+};
+let subtabSort = localStorage.getItem("gam-subtab-sort") || "manual";
+
 function renderSubNav() {
   const nav = $("#subtab-nav");
   nav.innerHTML = "";
   const tab = S.tabs.find(t => t.id === S.tabId);
   if (!tab) return;
-  for (const s of tab.subtabs) {
+  for (const s of [...tab.subtabs].sort(SUB_SORTS[subtabSort] || SUB_SORTS.manual)) {
     const w = document.createElement("span");
     w.className = "subtab-wrap";
     const b = document.createElement("button");
@@ -462,12 +654,19 @@ $("#new-subtab-btn").onclick = () => {
   const tab = S.tabs.find(t => t.id === S.tabId);
   if (tab) subtabDialog(tab, null);
 };
+$("#subtab-sort").value = subtabSort;
+$("#subtab-sort").onchange = e => {
+  subtabSort = e.target.value;
+  localStorage.setItem("gam-subtab-sort", subtabSort);
+  renderSubNav();
+};
 $("#refresh-btn").onclick = async () => {
   // re-read tabs/subtabs/counts and the current subtab's assets (e.g. after
   // another browser tab, an agent, or a Piskel save changed them)
   const btn = $("#refresh-btn");
   btn.disabled = true;
   btn.classList.add("spin");
+  lastRev = null;   // the poll re-syncs from the refreshed state, no extra flash
   try { await loadTabs(); } finally {
     btn.disabled = false;
     btn.classList.remove("spin");
@@ -709,7 +908,7 @@ function renderGallery(list, sub) {
     card.innerHTML = `<div class="thumb">${fin
       ? `<img src="${rawUrl(fin)}" alt="">`
       : (sub.kind === "floorplan"
-          ? "" : `<span class="noart">no final</span>`)}</div>
+          ? "" : `<span class="noart">no game art</span>`)}</div>
       <div class="cg-name">${esc(a.name)}</div>`;
     if (!fin && sub.kind === "floorplan" && window.GAMFloorplan)
       window.GAMFloorplan.fillThumb($(".thumb", card), a, 192);
@@ -746,6 +945,8 @@ function assetRow(a) {
   $(".a-tw", node).value = a.target_w ?? "";
   $(".a-th", node).value = a.target_h ?? "";
   $(".kind-chip", node).textContent = kind ?? "";
+  const lock = checkoutChip(a);
+  if (lock) $(".kind-chip", node).after(lock);
   const thumb = $(".row-thumb", node);
   if (kind === "text" || kind === "floorplan") {
     // text and floorplan assets use their own layout: no target size inputs
@@ -843,6 +1044,7 @@ function toggleOpen(node) {
 }
 
 function openDrawer(a) {
+  S.drawerId = a.id;
   const d = $("#drawer");
   d.classList.remove("hidden");
   d.innerHTML = "";
@@ -931,21 +1133,35 @@ async function buildLinksZone(zone, a) {
   };
 }
 
-/* files zone: final slot + transform bar + refs grid [core of M2] */
+/* files zone: game art slot + transform bar + refs grid [core of M2] */
 function buildFilesZone(zone, a, msg = null) {
   zone.innerHTML = "";
   const files = a.files || [];
   const fin = files.find(f => f.role === "final");
   const refs = files.filter(f => f.role === "reference");
 
-  /* ---- final slot ---- */
-  const sec = el(`<div class="fsec"><div class="fsec-title">final art</div></div>`);
+  /* ---- game art slot ---- */
+  const sec = el(`<div class="fsec"><div class="fsec-title">game art
+    <span class="spacer"></span>
+    <button class="ghost v-ret" data-perm="files.write"
+      title="version retention for this asset (override the global policy)">⚙ versions</button></div></div>`);
+  $(".v-ret", sec).onclick = () => window.GAMRetention.openAssetDialog(a);
+  /* the blank-editor entry lives next to the upload affordance, same size */
+  const newArtBtn = () => {
+    const b = el(`<button class="ghost newart" data-perm="files.write"
+      title="open an image editor (blank when the asset has no files yet)">+ new</button>`);
+    b.onclick = () => openEditor(a);
+    return b;
+  };
   const inner = sec;
+  let bigThumb = null;
+  const fmtOf = path => ((path || "").split(".").pop() || "").toLowerCase();
   if (fin) {
+    const fmt = fmtOf(fin.original_path || a.source_path);
     const row = el(`<div class="frow">
       <img class="fthumb big" src="${rawUrl(fin)}" alt="">
       <div class="fmeta">${fin.width}×${fin.height} px · ${fmtBytes(fin.bytes)}
-        ${fin.original_path ? "· original archived" : ""}<br>
+        ${fmt ? `· stored as <code>${esc(fmt)}</code>` : ""}<br>
         <label title="${fin.approved_by ? `approved by ${escAttr(fin.approved_by)}` : "mark approved (review permission)"}"><input type="checkbox" class="f-appr" ${fin.approved ? "checked" : ""}> <span class="f-appr-lbl">${fin.approved && fin.approved_by ? `approved (${esc(fin.approved_by)})` : "approved"}</span></label>
       </div>
       <div class="tools">
@@ -953,11 +1169,16 @@ function buildFilesZone(zone, a, msg = null) {
           `<button class="ghost tx" data-perm="files.write" data-op="${op}" title="${op}">${TX_GLYPH[op]}</button>`).join("")}
         ${fin.original_path ? `<button class="ghost tx" data-perm="files.write" data-op="reset" title="reset from archived original">↺</button>` : ""}
         <button class="danger del" data-perm="files.delete" title="delete file (trashed)">✕</button>
-        <button class="ghost psk" data-perm="files.write" title="edit in Piskel">✎</button>
-        <button class="ghost rep" data-perm="files.write" title="upload asset (replaces the final, previous version archived)">⇪</button>
+        <button class="ghost psk" data-perm="files.write"
+          title="edit in an image editor">✎</button>
+        <button class="ghost rep" data-perm="files.write" title="upload asset (replaces the game art, previous version archived)">⇪</button>
+        <button class="ghost dl" title="download game art">⤓</button>
       </div></div>`);
+    bigThumb = $(".fthumb", row);
     wireUpload($(".rep", row), a, "final", () => refresh(a));
-    $(".psk", row).onclick = () => openPiskel(a);
+    $(".dl", row).onclick = () => downloadFile(fin, `${a.name}.${fin.ext || "png"}`);
+    $(".tools", row).appendChild(newArtBtn());
+    $(".psk", row).onclick = () => openEditor(a);
     const appr = $(".f-appr", row);
     if (!can("review.approve")) appr.disabled = true;
     appr.onchange = async e => {
@@ -969,29 +1190,37 @@ function buildFilesZone(zone, a, msg = null) {
         if (l) l.textContent = fin.approved && fin.approved_by ? `approved (${fin.approved_by})` : "approved";
       } catch (err) { e.target.checked = fin.approved; alert(err.message); }
     };
-    $(".del", row).onclick = () => confirmDialog("Move this final file (and archived original) to <code>.deleted/</code>?",
+    $(".del", row).onclick = () => confirmDialog("Move this game art file (and archived original) to <code>.deleted/</code>?",
       async () => { await jget(`/api/files/${fin.id}`, "DELETE"); refresh(a); });
     $all(".tx", row).forEach(btn => btn.onclick = async () => {
       try { await jget(`/api/files/${fin.id}/transform`, "POST", { op: btn.dataset.op }); if (msg) flash(msg, "transformed"); refresh(a); }
       catch (err) { if (msg) flash(msg, err.message, true); }
     });
     inner.appendChild(row);
-    /* version archives strip (PLAN §31): replaced uploads survive as -vN
-       siblings; click to cycle the preview through them, restore one back */
-    const vsec = el(`<div class="vstrip hidden"></div>`);
-    inner.appendChild(vsec);
-    loadVersionStrip(vsec, fin, $(".fthumb", row), a, msg);
   } else {
-    const up = el(`<div class="frow"><span class="noart">no final yet</span></div>`);
+    const up = el(`<div class="frow"></div>`);
     wireUpload(up, a, "final", () => refresh(a), "⇪ upload asset");
+    up.appendChild(newArtBtn());
     if (a.source_path) {
+      const src = el(`<div class="src-only">
+        <img class="src-thumb" src="/api/assets/${a.id}/source.png" alt="">
+        <span class="dim">stored as <code>${esc(sourceExt(a).replace(".", ""))}</code></span></div>`);
       const psk = el(`<button class="ghost psk" data-perm="files.write"
-        title="edit the saved Piskel source">✎ edit source</button>`);
-      psk.onclick = () => openPiskel(a);
-      up.appendChild(psk);
+        title="edit the stored document">✎ edit</button>`);
+      psk.onclick = () => openEditor(a);
+      src.appendChild(psk);
+      up.appendChild(src);
+    } else {
+      up.prepend(el(`<span class="noart">no game art yet</span>`));
     }
     inner.appendChild(up);
   }
+  /* version archives strip (PLAN §31/§68): every superseded save survives as
+     a -vN sibling, source-only ones included. Rendered with or without game
+     art; select one to preview it, restore it or trash it. */
+  const vsec = el(`<div class="vstrip hidden"></div>`);
+  inner.appendChild(vsec);
+  loadVersionStrip(vsec, a, fin, bigThumb, msg);
   zone.appendChild(sec);
 
   /* ---- refs grid ---- */
@@ -1003,6 +1232,7 @@ function buildFilesZone(zone, a, msg = null) {
       <img class="fthumb" src="${rawUrl(rf)}" alt="">
       <div class="ref-tools">
         <label title="${rf.approved_by ? `approved by ${escAttr(rf.approved_by)}` : "approved (review permission)"}"><input type="checkbox" class="r-appr" ${rf.approved ? "checked" : ""}></label>
+        <button class="ghost dl-r" title="download">⤓</button>
         <button class="ghost del-r" data-perm="files.delete" title="delete">✕</button>
       </div></div>`);
     const rap = $(".r-appr", cell);
@@ -1015,6 +1245,7 @@ function buildFilesZone(zone, a, msg = null) {
         rap.parentElement.title = rf.approved_by ? `approved by ${rf.approved_by}` : "approved (review permission)";
       } catch (err) { e.target.checked = rf.approved; alert(err.message); }
     };
+    $(".dl-r", cell).onclick = () => downloadFile(rf, `${a.name}-ref-${rf.ordinal}.${rf.ext || "png"}`);
     $(".del-r", cell).onclick = () => confirmDialog("Move this reference image to <code>.deleted/</code>?",
       async () => { await jget(`/api/files/${rf.id}`, "DELETE"); refresh(a); });
     grid.appendChild(cell);
@@ -1028,19 +1259,28 @@ function buildFilesZone(zone, a, msg = null) {
 
 const TX_GLYPH = { rot90: "⟳", rot270: "⟲", rot180: "⌟", mirrorH: "⇋", mirrorV: "⇅", reset: "↺" };
 
-/* version archives (PLAN §31): every upload that replaced this final left
+/* version archives (PLAN §31/§68): every save that superseded content left
    the old bytes behind as <name>-vN.* siblings. The strip cycles the big
-   preview through them; "use as current" restores one (which archives
-   today's content as the next vN). Disk-only — the DB row never moves. */
-async function loadVersionStrip(host, fin, img, a, msg) {
+   preview through them, "use as current" restores one (which archives
+   today's content as the next vN) and "trash" moves exactly one to
+   .deleted/. Numbers are max+1, never renumbered. Disk-only, the DB row
+   never moves. */
+async function loadVersionStrip(host, a, fin, img, msg) {
   try {
-    const vs = await api(`/api/files/${fin.id}/versions`);
+    const vs = await api(`/api/assets/${a.id}/versions`);
     if (!vs.length) return;
+    const holds = v => [v.has_final ? "game art" : "", v.source_path ? "document" : ""]
+      .filter(Boolean).join(" + ") || "archive";
+    const vfmt = v => {
+      const x = ((v.original_path || v.source_path || "").split(".").pop() || "").toLowerCase();
+      return x && x !== "png" ? ` · ${esc(x)}` : "";
+    };
     host.innerHTML = `<span class="dim">versions:</span>
       <button class="ghost vchip cur" title="the current file">current</button>` +
       vs.map(v => `<button class="ghost vchip" data-label="${esc(v.label)}"
-        title="${esc(v.label)} · ${fmtBytes(v.bytes || 0)}">${esc(v.label)}</button>`).join("") +
-      ` <button class="ghost v-restore hidden" data-perm="files.write">⟲ use as current</button>`;
+        title="${esc(v.label)} · ${esc(holds(v))} · ${fmtBytes(v.bytes || 0)}">${esc(v.label)}${vfmt(v)}</button>`).join("") +
+      ` <button class="ghost v-restore hidden" data-perm="files.write">⟲ use as current</button>
+        <button class="ghost danger v-del hidden" data-perm="files.delete">✕ trash</button>`;
     host.classList.remove("hidden");
     let viewing = null;
     const show = label => {
@@ -1048,26 +1288,46 @@ async function loadVersionStrip(host, fin, img, a, msg) {
       $all(".vchip", host).forEach(b =>
         b.classList.toggle("on", label === null ? b.classList.contains("cur")
                                                : b.dataset.label === label));
-      img.src = label === null ? rawUrl(fin)
-                               : `/api/files/${fin.id}/versions/${label}/raw?t=arch`;
-      const vr = $(".v-restore", host);
-      if (vr) vr.classList.toggle("hidden", label === null);  // §33: may be filtered out
+      if (img) {
+        img.src = label === null ? rawUrl(fin)
+          : `/api/assets/${a.id}/versions/${label}/raw?t=arch`;
+      }
+      const on = label !== null;
+      // the per-version actions also respect the account's keys (§33)
+      $(".v-restore", host)?.classList.toggle("hidden", !on || !can("files.write"));
+      $(".v-del", host)?.classList.toggle("hidden", !on || !can("files.delete"));
     };
     show(null);
     $all(".vchip", host).forEach(b => b.onclick = () =>
       show(b.classList.contains("cur") ? null : b.dataset.label));
     const vrest = $(".v-restore", host);
     if (vrest) vrest.onclick = () => confirmDialog(
-      `Replace the current file with <b>${esc(viewing)}</b>? The current one is
-       kept as the next version — nothing is destroyed.`,
+      `Make <b>${esc(viewing)}</b> current again? The current content is
+       kept as the next version - nothing is destroyed.`,
       async () => {
         try {
-          await jget(`/api/files/${fin.id}/versions/${viewing}/restore`, "POST");
+          await jget(`/api/assets/${a.id}/versions/${viewing}/restore`, "POST");
           if (msg) flash(msg, `${viewing} restored as current`);
           refresh(a);
         } catch (err) { if (msg) flash(msg, err.message, true); }
       }, "Restore");
-    permFilter(host);   // §33: restore is a files.write action
+    const vdel = $(".v-del", host);
+    if (vdel) vdel.onclick = () => {
+      const v = vs.find(x => x.label === viewing) || {};
+      const what = [v.has_final ? "game art" : "", v.source_path ? "source" : ""]
+        .filter(Boolean).join(" + ") || "archive";
+      confirmDialog(
+        `Move <b>${esc(viewing)}</b> (${esc(what)}) to <code>.deleted/</code>?
+         The trail is not renumbered: the next save continues after the highest number.`,
+        async () => {
+          try {
+            await jget(`/api/assets/${a.id}/versions/${viewing}`, "DELETE");
+            if (msg) flash(msg, `${viewing} trashed`);
+            refresh(a);
+          } catch (err) { if (msg) flash(msg, err.message, true); }
+        }, "Trash");
+    };
+    permFilter(host);   // §33: restore is a files.write, trash a files.delete
   } catch { /* strip is best-effort: uploads keep working without it */ }
 }
 

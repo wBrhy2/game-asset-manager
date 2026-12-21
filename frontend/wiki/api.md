@@ -10,7 +10,7 @@ image stream at `/api/files/{id}/raw`.
 Multi-user accounts with per-account permissions. Accounts live
 in the `users` table. Env `GAM_USER` / `GAM_PASSWORD` (default `gam`/`gam`)
 only seed the first admin (wildcard `*` permissions) when the table is
-empty. The admin creates everyone else under Settings → Users.
+empty. The admin creates everyone else under Utilities → Users.
 
 | Client | How |
 |---|---|
@@ -74,10 +74,12 @@ served without auth, and no data flows through them. Network posture: LAN only
 |---|---|---|
 | GET | `/api/health` | `{status, version, db: up\|down}` (503 when db down) |
 | GET | `/api/meta` | version, `auth_required`, ruleset, library/output paths, godot info, the `mdns` announcement block `{enabled, service_name, server_host, port, url, role}` (plus `running` only in `role=self`), `instance` `{name, display_name}` for the banner label (the instance name `GAM-<stack>` and the effective display name: the Settings override, falling back to the instance name), and `floorplan` `{max_dim}` (the Settings dimension cap) |
+| GET | `/api/revision` | opaque library fingerprint for the SPA's change poll: `{rev}` changes on any create, update or delete in the account's visible tabs (row counts plus newest timestamps, no payloads) |
 | POST | `/api/login` | `{user, password}` → sets `gam_session` cookie |
 | POST | `/api/logout` | clears the cookie |
-| GET | `/api/users/me` | `{username, perms, must_change}` or `null` when anonymous |
+| GET | `/api/users/me` | `{username, perms, must_change, prefs}` or `null` when anonymous |
 | PUT | `/api/users/me/password` | `{current, new}` self-service. Kills the old session token |
+| PATCH | `/api/users/me/prefs` | `{editor?}` per-account preferences (any signed-in account, own row only). `editor` is `prompt`, `piskel` or `pixelorama`, anything else → 422 |
 | GET | `/api/perms` | the permission registry `[{key,label,group,hint}]` (UI grid source) |
 | GET | `/api/users` | list accounts (`users.manage`) |
 | POST | `/api/users` | `{username, password, perms?}` → 201. Bad name, short pw or unknown key → 422, a case-insensitive duplicate → 409 |
@@ -110,7 +112,7 @@ served without auth, and no data flows through them. Network posture: LAN only
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/subtabs/{id}/assets` | list. When greying rules are saved, each row carries the server-evaluated verdict `rule: {grey, collapse}` |
+| GET | `/api/subtabs/{id}/assets` | list. Each row carries the live edit lock `checkout: {username, since}` or null, and - when greying rules are saved - the server-evaluated verdict `rule: {grey, collapse}` |
 | GET | `/api/subtabs/{id}/manifest` | the subtab's library mirror as the DB sees it now ([On-disk layout](storage.md)) |
 | POST | `/api/subtabs/{id}/assets` | `{name, description?}` |
 | PATCH | `/api/assets/{id}` | `{name?, description?, done?, target_w?, target_h?}`. Renaming moves files |
@@ -125,7 +127,9 @@ served without auth, and no data flows through them. Network posture: LAN only
 | GET | `/api/assets/{id}/files` | rows for an asset |
 | GET | `/api/files` | library-wide file search for file_ref pickers: `?q=<name>&role=<r>&limit=<n>` (previews excluded unless `role=preview`). Each row carries `label` = `tab / subtab / asset · role · file` |
 | GET | `/api/files/{id}` | one labelled file row (picker re-displays a stored reference), 409 if unknown |
-| GET | `/api/assets/{id}` | one asset with its `files` + `caps` (ids included) |
+| GET | `/api/assets/{id}` | one asset with its `files` + `caps` (ids included) and the live `checkout` lock |
+| POST | `/api/assets/{id}/checkout` | take or renew the advisory edit lock (`files.write` + edit access). 409 names the holder while a fresh lock exists, a stale one (no heartbeat for 2 min) is taken over |
+| POST | `/api/assets/{id}/checkout/release` | cancel the lock, whoever holds it (`files.write`; the UI confirms first). POST so a page-close beacon can send it |
 | GET | `/api/objects` | search for obj_ref pickers: `?q=<name>&limit=<n>` (1-200) returns tabs, then subtabs, then assets whose name matches, each as `{id, kind: tab\|subtab\|asset, ref: "Tab[/Sub[/asset]]", tab, subtab?, asset?, label}` |
 | GET | `/api/objects/{id}` | resolve one `{"obj_id": uuid}` to that same locator (with `tab_id`/`subtab_id` so the UI cascade can re-expand), 409 if no table has the id (a deleted target) |
 | GET | `/api/links` | cross-object obj_ref relationship map. Filters: `asset_id` (either side), `source_asset_id`, `target_id`, `tab_id` (either side), `source_tab_id`, `target_tab_id`, `source_type_key`, `source_type_name`, `segment_kind` (`effect`, `requirement`, and so on, or `field` for custom obj_ref fields), `target_kind`, `dangling`, `limit` (1-2000). Returns `{links:[...]}` with source asset/type/value, target object (or `dangling: true`), `target_ref`, and edge provenance (`field_key`, `field_path`, `segment_kind`). Backed by the `object_links` DB view |
@@ -133,20 +137,24 @@ served without auth, and no data flows through them. Network posture: LAN only
 | GET | `/api/remote/banner` | the narrow tunnel flag every signed-in account may read: `{active, hostname, url}` only, never the login URL. Drives the full-width banner in the shell |
 | GET | `/api/remote/enabled` | the remote-enrollment toggle (`{enabled}`), default off |
 | POST | `/api/remote/enabled` | flip the toggle, body `{"enabled": bool}`, `users.manage`. The resident sidecar reacts within ~5 s, no restart |
-| POST | `/api/assets/{id}/files` | multipart: `file` + `role` (`reference` or `final`) + optional `source` (Piskel JSON, final only). ≤ 25 MB, PNG/JPEG/WebP/GIF/ICO/BMP decode-tested, working copy stored as PNG. A final re-upload is non-destructive: the replaced working copy + original (and the current source) are RENAMED in place to `<name>-vN.*` siblings. The new upload takes the canonical names, and `approved` resets |
-| GET | `/api/assets/{id}/source` | the current editable Piskel source document (JSON), 409 when the asset has none |
-| PUT | `/api/assets/{id}/source` | save the source only (the final is untouched): raw Piskel JSON body, ≤ 25 MB, 422 when it is not `{modelVersion, piskel}` |
-| DELETE | `/api/assets/{id}/source` | clear the source (the file goes to `.deleted/`, exported versions stay as `-vN`) |
+| POST | `/api/assets/{id}/files` | multipart: `file` + `role` (`reference` or `final`) + optional `source` (text Piskel JSON) or `source_file` (binary editor document, `.pxo` or `.kra`), final only. ≤ 25 MB, PNG/JPEG/WebP/GIF/ICO/BMP decode-tested, working copy stored as PNG. `file` may be OMITTED when `source_file` is a document: the document is stored untouched as the final's original and flattened to its working PNG (the asset's one content). A final re-upload is non-destructive: the replaced working copy + original are RENAMED in place to `<name>-vN.*` siblings. The new upload takes the canonical names, and `approved` resets. The response row carries `version` (`vN`) when the save archived a previous one |
+| GET | `/api/assets/{id}/source` | the asset's editable document: the final's original when it is a document, else a legacy source row (Piskel JSON, Pixelorama `.pxo` or Krita `.kra`). `x-source-kind` names the format, 409 when there is none |
+| GET | `/api/assets/{id}/source.png` | a flattened PNG framesheet of the document, one row of frames, for thumbnails and editors that cannot read the stored format. Headers carry `x-source-kind`, `x-frame-width`, `x-frame-height`, `x-frame-count`. When the document is the final's original, the final's working copy is already the render. 409 without a document, 422 when it cannot be rendered |
+| PUT | `/api/assets/{id}/source` | legacy source slot: save a document without touching the final, ≤ 25 MB, 422 when it is not a Piskel JSON, `.pxo` or `.kra` document. The previous source is archived as the next version first (identical bytes are a no-op), returns `{ok, path, kind, bytes, version}`. Editors now upload documents as finals instead |
+| DELETE | `/api/assets/{id}/source` | clear a legacy source (the file goes to `.deleted/`, the `-vN` trail stays) |
+| GET | `/api/assets/{id}/retention` | `{global, override, effective}` version-retention policies (override null = inherit) |
+| PUT | `/api/assets/{id}/retention` | `{retention: {...}\|null}` sets or clears this asset's override, then applies it. `files.write` to widen, `files.delete` when the change may purge |
 | PATCH | `/api/files/{id}` | `{approved?, ordinal?}` |
 | POST | `/api/files/{id}/transform` | `{op: rot90\|rot180\|rot270\|mirrorH\|mirrorV\|reset}` (reset = re-derive from original) |
 | POST | `/api/files/{id}/adopt` | preview → final: the same replacement (replaced pair archived as `<name>-vN.*`), returns `archived_previous_to` |
 | POST | `/api/files/{id}/add_image` | preview → a NEW `reference` image in the asset list (`refs/<asset>/<nn>-*.png`). The final is untouched, re-adding accumulates slots |
 | DELETE | `/api/files/{id}` | unlinks archive too (both go to `.deleted/`, and for a final its `-vN` trail is trashed with it) |
 | GET | `/api/files/{id}/raw` | streams bytes, the frontend appends a `?t=` cache-buster |
-| GET | `/api/files/{id}/versions` | the slot's replacement trail `{n, label, path, original_path, source_path, bytes, mtime}` (disk scan, no DB rows, 409 on non-final rows) |
-| GET | `/api/files/{id}/versions/{label}/raw` | stream one archived version (`label` = `v1`, `v2`, and so on, 422 on bad shape, 409 unknown) |
-| GET | `/api/files/{id}/versions/{label}/source` | the editable source paired with that version (JSON), 409 when none |
-| POST | `/api/files/{id}/versions/{label}/restore` | make vN current again: the current content (and source) is archived as the next `-vN`, the archive is copied back (nothing is moved or destroyed), and the version's source becomes canonical again |
+| GET | `/api/assets/{id}/versions` | the asset's trail `{n, label, path, original_path, source_path, has_final, bytes, mtime}` (disk scan, no DB rows; works with no game art, document-only versions included) |
+| GET | `/api/assets/{id}/versions/{label}/raw` | one archived version as an image: its game art, or its document flattened to PNG (`label` = `v1`, `v2`, ..., 422 on bad shape, 409 unknown) |
+| GET | `/api/assets/{id}/versions/{label}/source` | the stored document of that version, 409 when none |
+| POST | `/api/assets/{id}/versions/{label}/restore` | make vN current again: the current content it replaces is archived as the next `-vN`, the archive is copied back (nothing is moved or destroyed). A document-only version restores the document and leaves the game art |
+| DELETE | `/api/assets/{id}/versions/{label}` | trash ONE version (its game art, original and source) to `.deleted/`. No renumbering: the next save is max+1 |
 
 ### Search
 
@@ -245,7 +253,7 @@ keeps a private key in GAM.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET/PUT | `/api/settings/{key}` | whitelist: `greying_rules` (rules validated against the predicate registry), `ui_prefs` (stored but unused, no client keys off it yet), `instance_display` (`{"display_name": "..."}` banner override: trimmed, max 80 chars, no control characters, empty clears back to the instance name) and `floorplan_max_dim` (integer 1..1000, default 250: the floorplan grid cap per dimension). Unknown key → 409. Writes need `settings.write` |
+| GET/PUT | `/api/settings/{key}` | whitelist: `greying_rules` (rules validated against the predicate registry), `ui_prefs` (stored but unused, no client keys off it yet), `instance_display` (`{"display_name": "..."}` banner override: trimmed, max 80 chars, no control characters, empty clears back to the instance name), `floorplan_max_dim` (integer 1..1000, default 250: the floorplan grid cap per dimension) and `version_retention` (`{enabled, logic: any|all, rules: [{kind: count\|age, keep\|days, types: [final, source]}], max_mb}`, default keeps everything; saving an active policy queues a sweep job). Unknown key → 409. Writes need `settings.write`; a retention change that may purge more also needs `files.delete` |
 | POST | `/api/settings/greying-rules/preview` | `{rules}` → `{total, greyed, collapse}` live counts |
 | POST | `/api/bulk/reset-approved` | `{scope?, reset_files?, reset_caps?, confirm: "UNVERIFY"}` → 202 `{job_id, preview:{approved_files, approved_capabilities}}`, wrong confirm → 422 |
 

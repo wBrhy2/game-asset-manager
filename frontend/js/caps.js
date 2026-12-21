@@ -251,9 +251,9 @@ window.GAMCaps = (() => {
       img.className = "fthumb"; img.src = rawUrl(prevFile);
       $(".run-preview", w).appendChild(img);
       const addImg = el(`<button class="ghost add-image-btn" data-perm="files.write">add as image</button>`);
-      addImg.title = "copy this preview into the asset's image list; the final stays untouched";
+      addImg.title = "copy this preview into the asset's image list; the game art stays untouched";
       addImg.onclick = () => confirmDialog(
-        "Add this preview to the asset's images as a new reference? The final art is not touched.",
+        "Add this preview to the asset's images as a new reference? The game art is not touched.",
         async () => {
           try {
             const r = await jget(`/api/files/${prevFile.id}/add_image`, "POST");
@@ -261,9 +261,9 @@ window.GAMCaps = (() => {
             await loadTabs();
           } catch (e) { flash(msg, e.message, true); }
         }, "Add");
-      const adopt = el(`<button class="ghost adopt-btn" data-perm="files.write">adopt as final</button>`);
+      const adopt = el(`<button class="ghost adopt-btn" data-perm="files.write">adopt as game art</button>`);
       adopt.onclick = () => confirmDialog(
-        "Replace the final art with this generated preview? The current final is archived first.",
+        "Replace the game art with this generated preview? The current game art is archived first.",
         async () => {
           try { await jget(`/api/files/${prevFile.id}/adopt`, "POST"); await loadTabs(); }
           catch (e) { flash(msg, e.message, true); }
@@ -352,13 +352,13 @@ window.GAMCaps = (() => {
     invalidate();
     const ts = await types();
     container.innerHTML = "";
-    const head = el(`<div class="screen-head"><h2>Capability types</h2>
+    const head = el(`<div class="screen-head"><h2>Asset blueprints</h2>
       <button id="new-cap-type" class="ghost plus" data-perm="caps.write">+ new type</button>
       <span class="spacer"></span>
       <button id="cap-export-xml" class="ghost"
-        title="download every global capability type as one XML file (each row also exports alone)">export all xml</button>
+        title="download every global blueprint as one XML file (each row also exports alone)">export all xml</button>
       <button id="cap-import-xml" class="ghost" data-perm="caps.write"
-        title="create or update capability types or subtab templates from an XML file">import xml</button>
+        title="create or update blueprints or subtab templates from an XML file">import xml</button>
       <input id="cap-xml-file" type="file" accept=".xml,text/xml" class="hidden"></div>`);
     container.appendChild(head);
     $("#cap-export-xml", container).onclick = () => { location.href = "/api/capability-types.xml"; };
@@ -391,7 +391,7 @@ window.GAMCaps = (() => {
       $(".edit", tr).onclick = () => typeDialog(t);
       $(".xml", tr).onclick = () => { location.href = `/api/capability-types/${t.id}/xml`; };
       const d = $(".del", tr);
-      if (d) d.onclick = () => confirmDialog(`Delete capability type <b>${esc(t.name)}</b>?`,
+      if (d) d.onclick = () => confirmDialog(`Delete blueprint <b>${esc(t.name)}</b>?`,
         async () => {
           try { await jget(`/api/capability-types/${t.id}`, "DELETE"); renderScreen(container); }
           catch (e) { alert(e.message); }
@@ -473,7 +473,7 @@ window.GAMCaps = (() => {
     const isNew = !t;
     const designer = window.GAMForms.fieldDesigner(t?.field_schema || []);
     const so = t?.shows_on || ["image", "text", "blank", "floorplan"];
-    modal(`<h3>${t ? "Edit" : "New"} capability type</h3>
+    modal(`<h3>${t ? "Edit" : "New"} blueprint</h3>
       <input id="ct-name" placeholder="name (appears in the “+” menu)" maxlength="64"
         value="${escAttr(t?.name || "")}"><br>
       <div class="row"><label><input type="radio" name="cd" value="one"
