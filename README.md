@@ -124,6 +124,8 @@ The step-by-step workflow walkthrough is the Overview page.
 
 ## License
 
-Source-available under [LICENSE](LICENSE) (Beacon Dark Source-Available License 1.0). Use it, modify it, host it, and give copies away for free, at no charge and with no account required. Games and content you make with it are yours to sell, with no binding conditions. I ask a courtesy contribution of $50 per project/instance after you have tested the tool. Charging for GAM itself, or for access to it, including a hosted service, needs a commercial license from [wBrhy2](https://github.com/wBrhy2) or team@beacondark.com.
+GAM is Source-available under [LICENSE](LICENSE) (Beacon Dark Source-Available License 1.0). You can use it, modify it, host it, and give copies away for free, at no charge and with no account required. Games and content you make with it are yours to sell, with no binding conditions unless you plan on selling it or putting it behind a paywall (in which case, contact me).
+
+The tool as I distribute it is pay what you can, and source-available, with no subscription. I suggest a contribution of $50 per seat per server instance after you have tested it, or at least after you manage to release your project. If that's unrealistic for you, I get it, I've been there, just contribute what you can. Charging for GAM itself, or for access to it, including a hosted service, needs a commercial license from [wBrhy2](https://github.com/wBrhy2) or team@beacondark.com.
 
 Bundled third-party code keeps its own license: the Piskel editor fork in `piskel/` is Apache-2.0, the Pixelorama fork in `pixelorama/` is MIT, and the Godot runtime shipped in the image is MIT. 
