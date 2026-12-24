@@ -101,5 +101,14 @@ window.GAMWiki = (() => {
   }
 
   window.SCREENS.wiki = { el: "#screen-wiki", render: renderScreen };
-  return { renderScreen };
+
+  /* Deep link from elsewhere in the app (the editor chooser's plugin
+     buttons): select a page and show the Manual screen. */
+  function open(slug) {
+    current = slug;
+    localStorage.setItem("gam-wiki-page", slug);
+    showScreen("wiki");
+  }
+
+  return { renderScreen, open };
 })();

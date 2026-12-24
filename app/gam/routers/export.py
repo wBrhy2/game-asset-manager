@@ -1,11 +1,20 @@
-"""/api/export — preflight preview, run (queued job), run listing."""
+"""/api/export — preflight preview, run (queued job), run listing, package
+archives."""
 import json
+import os
+import tempfile
+import time
+import uuid
+import zipfile
+from pathlib import Path
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse
 from psycopg2.extras import Json
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
-from .. import auth, db, exporter, scopes
+from .. import auth, config, db, exporter, scopes
 from ..deps import Conflict, Invalid
 from .jobs import enqueue
 
@@ -94,3 +103,96 @@ def runs(limit: int = 20):
             d["scope"] = json.loads(d["scope"])
             out.append(d)
     return out
+
+
+# ---------------------------------------------------------------- packages
+def _package_root() -> Path:
+    return Path(config.OUTPUT_ROOT) / exporter.PACKAGES_DIR
+
+
+def _package_path(run_id: str) -> Path:
+    try:
+        uuid.UUID(run_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="not a package run id")
+    p = _package_root() / f"run-{run_id}.zip"
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail="no saved package for that run")
+    return p
+
+
+def _has_db_dump(zip_path: Path) -> bool:
+    try:
+        with zipfile.ZipFile(zip_path) as z:
+            return "db-dump.json" in z.namelist()
+    except zipfile.BadZipFile:
+        return True   # unreadable archive: keep the gate closed
+
+
+@router.get("/api/export/archive")
+def archive(request: Request):
+    """Download the current package (the whole output tree) as one zip."""
+    root = Path(config.OUTPUT_ROOT)
+    files = exporter.package_files(root)
+    if not files:
+        raise Conflict("nothing exported yet - run an export first")
+    if "db-dump.json" in files:   # the dump carries the users table
+        auth.require(request, "admin.backup")
+    stamp = int(time.time())
+    man = exporter.load_prior_manifest()
+    if isinstance(man, dict) and isinstance(man.get("export"), dict):
+        raw = man["export"].get("stamp")
+        if isinstance(raw, (int, float)):
+            stamp = int(raw)
+    runtime = Path(config.RUNTIME_DIR)
+    runtime.mkdir(parents=True, exist_ok=True)
+    # an aborted download can skip the background cleanup: sweep old temps
+    for old in runtime.glob("gam-export-*.zip"):
+        try:
+            if time.time() - old.stat().st_mtime > 3600:
+                old.unlink()
+        except OSError:
+            pass
+    fd, name = tempfile.mkstemp(prefix="gam-export-", suffix=".zip",
+                               dir=str(runtime))
+    os.close(fd)
+    tmp = Path(name)
+    try:
+        exporter.write_package_zip(tmp, root, files)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    return FileResponse(tmp, media_type="application/zip",
+                        filename="gam-export-"
+                                 + time.strftime("%Y%m%d%H%M%S",
+                                                 time.localtime(stamp)) + ".zip",
+                        background=BackgroundTask(tmp.unlink, missing_ok=True))
+
+
+@router.get("/api/export/packages")
+def packages():
+    """Saved per-run package zips (runs made with keep_package)."""
+    root = _package_root()
+    out = []
+    if not root.is_dir():
+        return out
+    for p in root.glob("run-*.zip"):
+        st = p.stat()
+        out.append({"run_id": p.stem[4:], "name": p.name, "bytes": st.st_size,
+                    "created_at": time.strftime(
+                        "%Y-%m-%dT%H:%M:%S", time.localtime(st.st_mtime))})
+    return sorted(out, key=lambda r: r["created_at"], reverse=True)
+
+
+@router.get("/api/export/packages/{run_id}")
+def package(run_id: str, request: Request):
+    p = _package_path(run_id)
+    if _has_db_dump(p):   # same gate as the live package download
+        auth.require(request, "admin.backup")
+    return FileResponse(p, media_type="application/zip", filename=p.name)
+
+
+@router.delete("/api/export/packages/{run_id}", status_code=204)
+def delete_package(run_id: str):
+    _package_path(run_id).unlink()
+

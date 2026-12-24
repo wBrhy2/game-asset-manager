@@ -18,84 +18,88 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
 
+from . import mcp_mode
+
 SERVER_NAME = "gam"
 
 INSTRUCTIONS = """\
-GAM — Game Asset Manager. Hierarchy: tabs > subtabs (kind: image | text |
-blank | floorplan) > assets. Every asset carries files (one final, N
+GAM: Game Asset Manager. Hierarchy: tabs > subtabs (kind: image, text,
+blank or floorplan) > assets. Every asset carries files (one final, N
 references, generated previews) and capability instances (animation
-strips/clips, text bodies, scripts, tags, custom types).
+strips and clips, text bodies, scripts, tags, custom types).
 
-Hard conventions (violations are rejected, do not fight them):
+Hard conventions. Violations are rejected, so do not fight them.
 - Typed names ARE the filenames: library/<tab>/<sub>/finals/<asset>.png.
-  Names are unique case-insensitively per scope (tab: global; subtab: per
-  tab; asset: per subtab); collisions return 409.
-- Derivation-first art: a Godot/Python script capability renders by READING
-  existing library files (contract: argv --out <png> --lib <root> [--base
-  <file>], plus env GAM_CTX = a JSON file with {tab, subtab, asset, lib,
-  out, final, base, inputs}: absolute resolved paths for the asset's own
-  final and every named input; never hardcode library paths). base_file
-  (file_ref payload key) binds any library file, and the inputs group
-  binds named extras (ctx.inputs[alias]).
-- Script outputs land as previews; adopt_preview replaces the final (the old
-  one is version-archived), add_image_as_reference adds the preview to the
-  asset's image list WITHOUT touching the final.
-- Replacements are never destructive: a re-uploaded or adopted final keeps
-  its superseded working copy + original on disk as <name>-vN.* siblings;
-  the DB always points at the versionless canonical name. Every save pushes
-  the same trail, document saves included (a document is asset content too),
-  and an asset can have document-only versions. list_versions reads the trail,
-  get_version_raw_url views one, restore_version makes an old version
-  current (archiving today's as the next vN), delete_version trashes ONE
-  version to library/.deleted/. Numbers are never reused downward: the next
-  save is max+1. Retention (Settings -> version retention, per-asset
-  override) can auto-purge old versions by count/age rules or a storage cap.
-- Blank subtabs are entry tables: their entries are capability instances of
-  the subtab-owned type; define fields once at creation
+  Names are unique case-insensitively per scope (tab: global, subtab: per
+  tab, asset: per subtab). Collisions return 409.
+- Derivation-first art. A Godot or Python script capability renders by
+  READING existing library files. Contract: argv --out <png> --lib <root>
+  [--base <file>], plus env GAM_CTX, a JSON file with {tab, subtab, asset,
+  lib, out, final, base, inputs}. Those are absolute resolved paths for
+  the asset's own final and every named input. Never hardcode library
+  paths. base_file (a file_ref payload key) binds any library file, and
+  the inputs group binds named extras (ctx.inputs[alias]).
+- Script outputs land as previews. adopt_preview replaces the final (the
+  old one is version-archived). add_image_as_reference adds the preview
+  to the asset's image list WITHOUT touching the final.
+- Replacements are never destructive. A re-uploaded or adopted final
+  keeps its superseded working copy and original on disk as <name>-vN.*
+  siblings. The DB always points at the versionless canonical name.
+  Every save pushes the same trail, document saves included (a document
+  is asset content too), and an asset can have document-only versions.
+  list_versions reads the trail, get_version_raw_url views one,
+  restore_version makes an old version current (archiving today's as the
+  next vN), delete_version trashes ONE version to library/.deleted/.
+  Numbers are never reused downward: the next save is max+1. Retention
+  (Settings > version retention, per-asset override) can auto-purge old
+  versions by count/age rules or a storage cap.
+- Blank subtabs are entry tables. Their entries are capability instances
+  of the subtab-owned type. Define fields once at creation
   (create_subtab entry_fields=[{key,type,...}]).
-- Exports emit APPROVED work only for animation registries; export_preview
+- Exports emit APPROVED work only for animation registries. export_preview
   shows the diff, export_run queues the job. Read get_manifest('export')
-  after a run: it lists every written file with hashes; a game consumes
+  after a run: it lists every written file with hashes. A game consumes
   animations.json (-> SpriteFrames) and text/<tab>/<sub>/<asset>.json.
-- Jobs (run_script, export_run) are async: poll get_job until status is
-  succeeded/failed/cancelled.
-- Game variables are registered values (vocab game_var): mint_vocab first
-  (kind: "int" | "string" | "bool" - pass "int" for math deltas, "string"
-  for text vars, "bool" for flags), then use the value as an event segment
-  param; unknown vars are rejected and amounts must match the variable's
-  type (PLAN §25); set_vocab_type retypes an unused var; the Values screen
-  / /api/vocab lists them with their kinds. Namespaces carry a human
-  description and each value an optional note (PLAN §29):
-  set_vocab_description / set_vocab_note write them, list_vocab reads them.
+- Jobs (run_script, export_run) are async. Poll get_job until status is
+  succeeded, failed or cancelled.
+- Game variables are registered values (vocab game_var). mint_vocab
+  first: kind "int" for math deltas, "string" for text vars, "bool" for
+  flags. Then use the value as an event segment param. Unknown vars are
+  rejected, and amounts must match the variable's type (PLAN §25). set_vocab_type
+  retypes an unused var. The Values screen / /api/vocab lists them with
+  their kinds. Namespaces carry a human description and each value an
+  optional note: set_vocab_description / set_vocab_note write them,
+  list_vocab reads them (PLAN §29).
 - Accounts are multi-user with granular permissions (PLAN §33). Your Basic
-  credentials select the account. Reads are always allowed, and every
+  credentials select the account. Reads are always allowed. Every
   mutation needs the permission key the route demands (403 "permission
-  denied - this account lacks: <key>"). Prefer a dedicated agent account:
-  a browsing agent gets zero permission boxes, a building agent only the
+  denied - this account lacks: <key>"). Prefer a dedicated agent account.
+  A browsing agent gets zero permission boxes, a building agent only the
   keys it needs. GET /api/perms lists the registry. The Utilities > Users
   screen mints accounts.
 - Event flow rows may point at a library OBJECT (tab, subtab or asset)
-  with a target field: the payload stores {"obj_id": uuid}; find ids via
+  with a target field. The payload stores {"obj_id": uuid}. Find ids via
   search_objects / list_assets / list_tabs, resolve via get_object.
-  Exports carry the resolved name locator; deleting a target leaves a
+  Exports carry the resolved name locator. Deleting a target leaves a
   dangling pointer that check_integrity reports (PLAN §30).
 - list_links maps every cross-object obj_ref relationship (any capability
   type). One query shows source -> target (tab/subtab/asset), the edge's
-  segment_kind/field_path, and dangling refs; the DB view object_links
+  segment_kind/field_path, and dangling refs. The DB view object_links
   answers the same as a single SQL query. The Links screen draws it as a
   filterable diagram, and asset rows carry a smaller Links panel.
-- search_library is the global search: q matches names, labels, paths,
-  descriptions and notes of every table ('*' is a wildcard), target scopes
-  one level, and filters=[{field, value}] narrows on any field listed by
-  GET /api/search/fields (capability.payload searches capability data).
-  The narrow reads search_objects / search_files stay for pickers.
-- Remote collaborator access runs through a tailscale sidecar (PLAN
-  §34/§35/§38/§39) that stays inert until two consents hold: hardened
-  passwords and the Settings remote-access switch. No host file exists
-  and no service restart is needed. get_remote_status (needs
-  users.manage) reports the enrollment state, nothing more. This server
-  never starts, stops, or configures the tunnel.
-- Redeemable codes (PLAN §61) live under Utilities > Keys & codes: key types own a
+- search_library is the global search. q matches names, labels, paths,
+  descriptions and notes of every table ('*' is a wildcard). target
+  scopes one level, and filters=[{field, value}] narrows on any field
+  listed by GET /api/search/fields (capability.payload searches
+  capability data). The narrow reads search_objects / search_files stay
+  for pickers.
+- Remote collaborator access runs through a tailscale sidecar (PLAN §34/§35/§38/§39) that stays
+  inert until two consents hold: hardened passwords and the Settings
+  remote-access switch. No host file exists and no service restart is
+  needed. get_remote_status (needs users.manage) reports the enrollment
+  state, nothing more. This server never starts, stops or configures the
+  tunnel.
+- Redeemable codes live under Utilities > Keys & codes (PLAN §61). Key types own a
   gift catalog, secrets and an issuance ledger. list_code_key_types /
   create_code_key_type / list_code_gifts / create_code_gift /
   add_code_secrets / generate_code_secrets / issue_codes / verify_code /
@@ -108,26 +112,40 @@ Hard conventions (violations are rejected, do not fight them):
   codes/<key_type>.json plus godot/gam_codes.gd (verifier + redeem UI) to
   the game. Access is a read gate (codes.view), and secret material reads
   need codes.secrets.
-- Floorplans are their own subtab kind (PLAN §47) backed by a GLOBAL object
-  library (cell | edge | overlay types, each with a colour, an optional
-  linked asset and an optional glyph), named palettes as saved selections,
-  and a per-asset plan of cells (one type each), edges (one object per
-  border), in-cell overlays (max 4 per cell, single/many/large), portal
-  markers and tagged spawn points. A spawn has a trigger, a runtime
-  envelope and a weighted pool of tab/subtab/asset targets. Its mechanism
-  is an Event flow validated like a capability payload. Types carry
-  movement data: cell passable, edge blocks movement / blocks sight / door.
-  get_floorplan / save_floorplan use a revision guard: a stale save is
-  refused, reload first. Portal markers pair 1:1 (same plan or across
-  plans) through link_floorplan_portals; the pair colour is shared. Exports
-  always emit the plan JSON. Every export also ships the Godot
-  loaders under godot/ (gam_animations / gam_text / gam_events /
-  gam_floorplan, toggled by the emit_godot_* options, on by default).
+- Hosted editors relay through GAM. A page connected on /ws/editor shows
+  up in list_editor_sessions. open_in_editor focuses it, editor_edit sends
+  an op batch (mode auto | live | headless picks the session role),
+  editor_read_png returns the canvas as base64 PNG, editor_save asks the
+  editor to save and pushes the bytes through the normal pipeline (a PNG
+  becomes game art, a document the final's original). Driving an editor
+  needs editor.control, saving also needs files.write. With no connected
+  session the call answers 409 and lists the live ones.
+- Bulk image edits run server-side, no editor page needed: edit_asset_image
+  applies a strict op chain to the asset's game art (resize, crop, scale,
+  flip, rotate90, recolor, palette_map, split_frames, compose_frames,
+  add_frame, trim, sizes cap at 8192 px). save=false returns the PNG(s) as
+  base64, save=true uploads the single result as the new final and
+  version-archives the previous one. Saving needs files.write.
+- Floorplans are their own subtab kind (PLAN §47), backed by a GLOBAL object library
+  (cell, edge or overlay types, each with a colour, an optional linked
+  asset and an optional glyph), named palettes as saved selections, and a
+  per-asset plan. A plan holds cells (one type each), edges (one object
+  per border), in-cell overlays (max 4 per cell, single/many/large),
+  portal markers and tagged spawn points. A spawn has a trigger, a
+  runtime envelope and a weighted pool of tab/subtab/asset targets. Its
+  mechanism is an Event flow validated like a capability payload. Types
+  carry movement data: cell passable, edge blocks movement / blocks sight
+  / door. get_floorplan / save_floorplan use a revision guard: a stale
+  save is refused, reload first. Portal markers pair 1:1 (same plan or
+  across plans) through link_floorplan_portals, and the pair colour is
+  shared. Exports always emit the plan JSON. Every export also ships the
+  Godot loaders under godot/ (gam_animations, gam_text, gam_events,
+  gam_floorplan). The emit_godot_* options toggle them, on by default.
 
-Full documentation ships in the app's Manual: pages at
+Full documentation ships in the app's Manual:
 /wiki/overview.md, /wiki/concepts.md, /wiki/storage.md, /wiki/db-schema.md,
 /wiki/json-outputs.md, /wiki/api.md, /wiki/scripts.md, /wiki/mcp.md,
-/wiki/ops.md, /wiki/codes.md on this server's origin.
+/wiki/ops.md and /wiki/codes.md on this server's origin.
 """
 
 # the ASGI app of THIS process (set by main.py at import time via init_app)
@@ -140,7 +158,9 @@ def init_app(app) -> None:
 
 
 def _client(ctx: Context) -> httpx.AsyncClient:
-    headers = {}
+    # Every in-process REST call is marked as MCP traffic. The auth
+    # middleware refuses mutations under it while the mode is read_only.
+    headers = {mcp_mode.MARKER_HEADER: "1"}
     request = getattr(ctx.request_context, "request", None)
     if request is not None:
         auth = request.headers.get("authorization")
@@ -427,6 +447,64 @@ async def list_links(ctx: Context, asset_id: str = "", source_asset_id: str = ""
     })
 
 
+# ---------------------------------------------------------------- editors
+@server.tool()
+async def list_editor_sessions(ctx: Context) -> str:
+    """Connected editor pages: asset id, editor, role (live or worker),
+    user and the ops each one supports."""
+    return await _get(ctx, "/api/editor/sessions")
+
+
+@server.tool()
+async def open_in_editor(ctx: Context, asset_id: str, editor: str = "") -> str:
+    """Focus the asset's connected editor page. 409 with the live-session
+    list when none is connected. editor optionally names the expected one."""
+    body = {"editor": editor} if editor else {}
+    return await _post(ctx, f"/api/editor/{asset_id}/open", body)
+
+
+@server.tool()
+async def editor_edit(ctx: Context, asset_id: str, ops: list,
+                      mode: str = "auto") -> str:
+    """Send an op batch to the asset's editor: [{"op": "set_pixels",
+    "args": {...}}]. mode: auto (live first), live or headless (a worker
+    page). Returns the editor's result. 409 without a session, 504 when the
+    page does not answer."""
+    return await _post(ctx, f"/api/editor/{asset_id}/edit",
+                       {"ops": ops, "mode": mode})
+
+
+@server.tool()
+async def editor_read_png(ctx: Context, asset_id: str) -> str:
+    """The editor's current canvas as base64 PNG, so an agent can look at
+    its own work."""
+    return await _get(ctx, f"/api/editor/{asset_id}/png")
+
+
+@server.tool()
+async def editor_save(ctx: Context, asset_id: str) -> str:
+    """Ask the editor to save, then push the bytes through the normal upload
+    pipeline: a PNG becomes game art, a document the final's original. The
+    previous content is version-archived."""
+    return await _post(ctx, f"/api/editor/{asset_id}/save")
+
+
+# ------------------------------------------------------------ raster tier
+@server.tool()
+async def edit_asset_image(ctx: Context, asset_id: str, ops: list,
+                           save: bool = False) -> str:
+    """Bulk image edits server-side, no editor page: [{"op": "<name>",
+    "args": {...}}] over the asset's game art. Ops: resize {w,h,nearest?},
+    crop {x,y,w,h}, scale {factor}, flip {axis: h|v}, rotate90, recolor
+    {from,to}, palette_map {palette: ["#rrggbb", ...]}, split_frames /
+    compose_frames {frame_w,frame_h,direction}, add_frame {index}, trim
+    {transparent?}. save=false returns the result PNG(s) as base64, save=true
+    uploads the single result as the new final (the previous one is
+    version-archived)."""
+    return await _post(ctx, f"/api/assets/{asset_id}/raster",
+                       {"ops": ops, "save": save})
+
+
 # ------------------------------------------------------------- floorplans
 @server.tool()
 async def list_floorplan_object_types(ctx: Context, category: str = "",
@@ -710,7 +788,7 @@ async def export_preview(ctx: Context, tab_ids: list | None = None,
     include_refs, include_previews, emit_text, emit_animations,
     emit_floorplans, emit_godot_animations, emit_godot_text,
     emit_godot_events, emit_godot_floorplan, emit_db_dump,
-    strict_finals, prune, respect_hand_edits."""
+    strict_finals, prune, respect_hand_edits, keep_package."""
     scope = {"tab_ids": tab_ids or [], "subtab_ids": subtab_ids or []}
     return await _post(ctx, "/api/export/preview", {"scope": scope,
                                                     "options": options})

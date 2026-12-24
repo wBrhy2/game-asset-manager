@@ -22,6 +22,7 @@ import json
 import os
 import shutil
 import time
+import zipfile
 from pathlib import Path
 
 from PIL import Image
@@ -38,7 +39,7 @@ DEFAULT_OPTIONS = {
     "emit_godot_events": True, "emit_godot_floorplan": True,
     "emit_codes": True, "emit_godot_codes": True,
     "emit_db_dump": False, "strict_finals": False, "prune": False,
-    "respect_hand_edits": True,
+    "respect_hand_edits": True, "keep_package": False,
 }
 RESAMPLES = {"nearest": Image.NEAREST, "lanczos": Image.LANCZOS,
              "bilinear": Image.BILINEAR}
@@ -717,6 +718,12 @@ def dump_db() -> bytes:
 
 
 # ---------------------------------------------------------------- swap
+# Saved per-run package snapshots live inside output/ so they ride the same
+# network drive as the package itself. The leading dot keeps them out of
+# every package archive and out of the prune scan.
+PACKAGES_DIR = ".packages"
+
+
 def load_prior_manifest() -> dict | None:
     mp = Path(config.OUTPUT_ROOT) / "manifest.json"
     if mp.is_file():
@@ -725,6 +732,48 @@ def load_prior_manifest() -> dict | None:
         except Exception:
             return None
     return None
+
+
+def package_files(out_root: Path) -> list[str]:
+    """Relative paths of every file in the current export package.
+
+    Root dot-directories (`.staging`, `.archive`, `.packages`) are working
+    folders, not part of the package a game consumes."""
+    root = Path(out_root)
+    if not root.is_dir():
+        return []
+    found: list[str] = []
+    for base, dirs, names in os.walk(root):
+        if Path(base) == root:
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        else:
+            dirs.sort()
+        for n in sorted(names):
+            p = Path(base) / n
+            if p.is_file():
+                found.append(str(p.relative_to(root)))
+    return found
+
+
+def write_package_zip(dest: Path, out_root: Path, files: list[str],
+                      heartbeat=None) -> int:
+    """Write a zip of the given package files to dest (tmp file, then one
+    atomic replace). Returns the archive size in bytes."""
+    root, dest = Path(out_root), Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".tmp")
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED,
+                             allowZip64=True, compresslevel=1) as z:
+            for rel in files:
+                z.write(root / rel, arcname=rel)
+                if heartbeat:
+                    heartbeat()
+        os.replace(tmp, dest)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+    return dest.stat().st_size
 
 
 def diff_plan(plan: dict, prior: dict | None) -> dict:
@@ -864,10 +913,31 @@ def run_export(payload: dict, heartbeat=None) -> tuple[bool, str, dict]:
                     shutil.move(str(stale), str(ap))
                     removed_pruned.append(rel)
 
+        # opt-in: snapshot the swapped package as a downloadable zip. The
+        # archive rides output/.packages/ so it also lands on the same drive.
+        package = None
+        if plan["options"].get("keep_package"):
+            run_id = payload.get("run_id")
+            if not run_id:
+                warnings.append({"at": "package",
+                                 "message": "package skipped: no run id"})
+            else:
+                try:
+                    dest = out_root / PACKAGES_DIR / f"run-{run_id}.zip"
+                    size = write_package_zip(dest, out_root,
+                                             package_files(out_root),
+                                             heartbeat=heartbeat)
+                    package = {"path": f"{PACKAGES_DIR}/{dest.name}",
+                               "bytes": size}
+                except OSError as exc:
+                    warnings.append({"at": "package",
+                                     "message": f"package archive failed: {exc}"})
+
         summary = {"written": len(written), "added": len(d["added"]),
                    "changed": len(d["changed"]), "conflicts": conflicts,
                    "archived": archived, "pruned": removed_pruned,
-                   "warnings": warnings, "output": str(out_root)}
+                   "warnings": warnings, "output": str(out_root),
+                   "package": package}
         return True, "\n".join(log[-20:]), summary
     finally:
         shutil.rmtree(staging, ignore_errors=True)

@@ -128,11 +128,17 @@ function downloadFile(f, filename) {
 const EDITOR_PAGES = {
   piskel: a => `/piskel-edit.html?asset=${encodeURIComponent(a.id)}`,
   pixelorama: a => `/pixelorama-edit.html?asset=${encodeURIComponent(a.id)}`,
+  blockbench: a => `/blockbench-edit.html?asset=${encodeURIComponent(a.id)}`,
+  libresprite: a => `/libresprite-edit.html?asset=${encodeURIComponent(a.id)}`,
 };
-const EDITOR_LABEL = { piskel: "Piskel", pixelorama: "Pixelorama" };
+const EDITOR_LABEL = { piskel: "Piskel", pixelorama: "Pixelorama",
+                       blockbench: "Blockbench", libresprite: "LibreSprite" };
 /* Which stored source format each editor reads natively. Anything else
    opens as a flattened PNG copy (§67): the wrapper converts on boot. */
-const EDITOR_READS = { piskel: [".piskel"], pixelorama: [".pxo"] };
+const EDITOR_READS = { piskel: [".piskel"], pixelorama: [".pxo"],
+                       blockbench: [".bbmodel"], libresprite: [".aseprite", ".ase"] };
+const EDITOR_SAVES = { piskel: ".piskel", pixelorama: ".pxo",
+                       blockbench: ".bbmodel", libresprite: ".aseprite" };
 const editorPref = () => (S.me && S.me.prefs && S.me.prefs.editor) || "prompt";
 const sourceExt = a => {
   const fin = (a.files || []).find(f => f.role === "final");
@@ -154,7 +160,7 @@ function incompatibleModal(kind, a) {
     ${EDITOR_LABEL[kind]} cannot read that format.</p>
     <p class="dim">GAM can make a flattened PNG copy and open that instead.
     Saving from ${EDITOR_LABEL[kind]} then replaces it with a
-    ${kind === "piskel" ? ".piskel" : ".pxo"} document (the old one joins the
+    ${EDITOR_SAVES[kind] || "document"} (the old one joins the
     version trail).</p>
     <div class="row">
       <button id="ed-flat">Open the PNG copy</button>
@@ -169,16 +175,32 @@ function incompatibleModal(kind, a) {
 function openEditor(a) {
   const pref = editorPref();
   if (pref !== "prompt") {
+    if (pref === "blockbench") return launchEditor(pref, a);
     if (!readsSource(pref, a)) return incompatibleModal(pref, a);
     return launchEditor(pref, a);
   }
   const hasSource = !!a.source_path;
   modal(`<h3>Edit ${esc(a.name)}</h3>
-    <p class="dim">Choose the pixel-art editor for this asset.</p>
     ${hasSource ? `<img class="src-thumb" src="/api/assets/${a.id}/source.png" alt="">` : ""}
+    <p class="dim">Integrated editors open here, in this app.</p>
     <div class="row">
       <button id="ed-piskel">Piskel</button>
       <button id="ed-pixelorama">Pixelorama</button>
+      <button id="ed-libresprite">LibreSprite</button>
+      <button id="ed-blockbench">Blockbench (3D)</button>
+    </div>
+    <hr class="ed-sep">
+    <p class="dim">Desktop tools work through a GAM plugin: install it once,
+      then edit locally and save back.</p>
+    <div class="row kinds">${[
+        ["blender", "Blender"], ["gimp", "GIMP"], ["inkscape", "Inkscape"],
+        ["krita", "Krita"], ["fontforge", "FontForge"], ["tiled", "Tiled"]
+      ].map(([k, l]) =>
+        `<button class="ghost" data-plugin="${k}">${l}</button>`).join(" ")}
+    </div>
+    <p class="dim">A plugin button opens its instruction page, with the
+      download.</p>
+    <div class="row">
       <button class="ghost" id="ed-cancel">Cancel</button>
     </div>`,
     m => {
@@ -190,6 +212,17 @@ function openEditor(a) {
         closeModal();
         readsSource("pixelorama", a) ? launchEditor("pixelorama", a) : incompatibleModal("pixelorama", a);
       };
+      $("#ed-libresprite", m).onclick = () => {
+        closeModal();
+        readsSource("libresprite", a) ? launchEditor("libresprite", a) : incompatibleModal("libresprite", a);
+      };
+      // the Blockbench wrapper copes with foreign formats (it starts a new
+      // project and says so), so there is no incompatible branch
+      $("#ed-blockbench", m).onclick = () => { closeModal(); launchEditor("blockbench", a); };
+      $all("[data-plugin]", m).forEach(b => b.onclick = () => {
+        closeModal();
+        if (window.GAMWiki) GAMWiki.open(`${b.dataset.plugin}-plugin`);
+      });
       $("#ed-cancel", m).onclick = closeModal;
     });
 }
@@ -247,7 +280,6 @@ window.can = can;      // sibling modules (caps/vocab/export/settings) use it
 window.permFilter = permFilter;
 
 function applyMe() {
-  $("#who").textContent = S.me ? S.me.username : "";
   const banner = $("#cred-banner");
   banner.classList.toggle("hidden", !(S.me && S.me.must_change));
   // §41: creating a tab is an all-tabs action; export reads the whole library
@@ -1280,7 +1312,8 @@ async function loadVersionStrip(host, a, fin, img, msg) {
       vs.map(v => `<button class="ghost vchip" data-label="${esc(v.label)}"
         title="${esc(v.label)} · ${esc(holds(v))} · ${fmtBytes(v.bytes || 0)}">${esc(v.label)}${vfmt(v)}</button>`).join("") +
       ` <button class="ghost v-restore hidden" data-perm="files.write">⟲ use as current</button>
-        <button class="ghost danger v-del hidden" data-perm="files.delete">✕ trash</button>`;
+        <button class="ghost danger v-del hidden" data-perm="files.delete">✕ trash</button>
+        <button class="ghost v-manage" title="every version as a thumbnail">⊞ manage</button>`;
     host.classList.remove("hidden");
     let viewing = null;
     const show = label => {
@@ -1327,20 +1360,109 @@ async function loadVersionStrip(host, a, fin, img, msg) {
           } catch (err) { if (msg) flash(msg, err.message, true); }
         }, "Trash");
     };
+    const vman = $(".v-manage", host);
+    if (vman) vman.onclick = () => versionsManager(a, msg);
     permFilter(host);   // §33: restore is a files.write, trash a files.delete
   } catch { /* strip is best-effort: uploads keep working without it */ }
+}
+
+/* the versions manager (PLAN §75): every archive as a thumbnail card, so a
+   long trail can be scanned, restored or trashed in bulk instead of
+   cycling one big preview. Disk-only, like the strip: the DB row never
+   moves and the current content is not in the list. */
+async function versionsManager(a, msg) {
+  let vs;
+  try { vs = await api(`/api/assets/${a.id}/versions`); }
+  catch (err) { if (msg) flash(msg, err.message, true); return; }
+  const holds = v => [v.has_final ? "game art" : "", v.source_path ? "document" : ""]
+    .filter(Boolean).join(" + ") || "archive";
+  const when = v => v.mtime ? new Date(v.mtime * 1000).toLocaleString() : "";
+  modal(`<h3>${esc(a.name)} - archived versions</h3>
+    <p class="dim">${vs.length
+      ? `${vs.length} archive(s) on disk. Restore makes one current again (today's content becomes the next version, nothing is lost). Trash moves the selected ones to <code>.deleted/</code>; numbers are never reused.`
+      : "No archived versions yet - every save that replaced content leaves one here."}</p>
+    <div class="vmgrid">${vs.map(v => `<div class="vmcard" data-label="${esc(v.label)}">
+        <input type="checkbox" class="vm-pick" value="${esc(v.label)}" title="select ${esc(v.label)}">
+        <a href="/api/assets/${a.id}/versions/${esc(v.label)}/raw?t=arch" target="_blank" title="open the full image">
+          <img loading="lazy" src="/api/assets/${a.id}/versions/${esc(v.label)}/raw?t=arch" alt="${esc(v.label)}"></a>
+        <div class="vmmeta"><b>${esc(v.label)}</b> · ${esc(holds(v))}<br>
+          <span class="dim">${fmtBytes(v.bytes || 0)} · ${esc(when(v))}</span></div>
+        <button class="ghost vm-restore" data-perm="files.write">⟲ restore</button>
+      </div>`).join("")}</div>
+    <div class="row" style="margin-top:10px">
+      <button class="ghost" id="vm-all">select all</button>
+      <button class="danger" id="vm-trash" data-perm="files.delete" disabled>✕ trash selected</button>
+      <button class="ghost" id="vm-close">Close</button>
+    </div>`, m => {
+      const picks = () => [...m.querySelectorAll(".vm-pick:checked")].map(x => x.value);
+      const trash = $("#vm-trash", m);
+      const sync = () => {
+        const n = picks().length;
+        trash.disabled = !n;
+        trash.textContent = n ? `✕ trash selected (${n})` : "✕ trash selected";
+      };
+      m.querySelectorAll(".vm-pick").forEach(x => x.onchange = sync);
+      $("#vm-all", m).onclick = () => {
+        const boxes = [...m.querySelectorAll(".vm-pick")];
+        const want = boxes.some(b => !b.checked);
+        boxes.forEach(b => { b.checked = want; });
+        sync();
+      };
+      m.querySelectorAll(".vm-restore").forEach(btn => btn.onclick = () => {
+        const label = btn.closest(".vmcard").dataset.label;
+        confirmDialog(`Make <b>${esc(label)}</b> current again? The current content
+          is kept as the next version - nothing is destroyed.`, async () => {
+          try {
+            await jget(`/api/assets/${a.id}/versions/${label}/restore`, "POST");
+            closeModal();
+            if (msg) flash(msg, `${label} restored as current`);
+            refresh(a);
+          } catch (err) { if (msg) flash(msg, err.message, true); }
+        }, "Restore");
+      });
+      trash.onclick = () => {
+        const labels = picks();
+        if (!labels.length) return;
+        confirmDialog(`Move <b>${labels.length}</b> version(s)
+          (${labels.map(esc).join(", ")}) to <code>.deleted/</code>?
+          The trail is not renumbered.`, async () => {
+          try {
+            await jget(`/api/assets/${a.id}/versions`, "DELETE", { labels });
+            if (msg) flash(msg, `${labels.join(", ")} trashed`);
+            closeModal();
+            refresh(a);
+          } catch (err) { if (msg) flash(msg, err.message, true); }
+        }, "Trash");
+      };
+      $("#vm-close", m).onclick = closeModal;
+    }, { wide: true });
 }
 
 function wireUpload(holder, a, role, onDone, label = null) {
   if (!can("files.write")) return;   // §33: readers get no upload affordance
   const inp = document.createElement("input");
-  inp.type = "file"; inp.accept = "image/*"; inp.className = "hidden";
+  inp.type = "file";
+  /* The final slot holds one content: an image OR an editor document
+     (§70/§76 - fonts, audio, Piskel/.pxo/.kra/.blend/... all flatten to a
+     PNG working copy server-side). References stay images. */
+  inp.accept = role === "final"
+    ? "image/*,.piskel,.pxo,.kra,.blend,.aseprite,.ase,.bbmodel,.xcf,.svg,"
+      + ".tmx,.tsx,.tmj,.tsj,.sfd,.ttf,.otf,.woff,.woff2,.wav,.ogg,.mp3,.flac"
+    : "image/*";
+  inp.className = "hidden";
   // the picker click must not bubble back into the trigger's handler
   inp.onclick = e => e.stopPropagation();
   inp.onchange = async () => {
     if (!inp.files.length) return;
+    const picked = inp.files[0];
     const fd = new FormData();
-    fd.append("file", inp.files[0]); fd.append("role", role);
+    fd.append("role", role);
+    if ((picked.type || "").startsWith("image/") || role !== "final") {
+      fd.append("file", picked);
+    } else {
+      // a document is the content: the server keeps it and derives the PNG
+      fd.append("source_file", picked);
+    }
     try { await fetch(`/api/assets/${a.id}/files`, { method: "POST", body: fd, credentials: "same-origin" })
       .then(async r => { if (!r.ok) throw new ApiError(r.status, (await r.json()).detail); return r.json(); });
       if (onDone) await onDone(); }

@@ -14,16 +14,19 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 
-from . import (__version__, auth, config, db, floorplans, instance_display,
-               mcpserver, mdns, migrations, name_normalization, validation,
-               worker)
-from .routers import (admin as admin_router, assets as assets_router,
+from . import (__version__, auth, config, db, editor_sessions, floorplans,
+               instance_display, mcp_mode, mcpserver, mdns, migrations,
+               name_normalization, validation, worker)
+from .routers import (admin as admin_router, agents as agents_router,
+                      assets as assets_router,
                       caps as caps_router,
                       codes as codes_router,
+                      editor as editor_router,
                       export as export_router, files as files_router,
                       floorplans as floorplans_router,
                       jobs as jobs_router, links as links_router,
                       objects as objects_router,
+                      raster as raster_router,
                       remote as remote_router,
                       reports as reports_router,
                       search as search_router,
@@ -69,6 +72,7 @@ async def lifespan(app: FastAPI):
             yield
         finally:
             mdns.stop()
+            editor_sessions.clear()
             stop.set()
             for t in tasks:
                 t.cancel()
@@ -86,6 +90,8 @@ app.include_router(subtabs_router.router)
 app.include_router(assets_router.router)
 app.include_router(files_router.router)
 app.include_router(objects_router.router)
+app.include_router(editor_router.router)
+app.include_router(raster_router.router)
 app.include_router(search_router.router)
 app.include_router(links_router.router)
 app.include_router(caps_router.router)
@@ -98,6 +104,7 @@ app.include_router(admin_router.router)
 app.include_router(remote_router.router)
 app.include_router(reports_router.router)
 app.include_router(codes_router.router)
+app.include_router(agents_router.router)
 
 
 @app.get("/api/health")
@@ -163,6 +170,10 @@ def godot_canary():
     }
 
 
+# The shipped agent skill, read-only and public. Registered before the
+# frontend mount so "/" does not swallow it.
+app.mount("/skill", StaticFiles(directory=str(config.SKILL_DIR)), name="skill")
+
 # Frontend shell (register AFTER API routes: the "/" mount catches the rest).
 app.mount("/", StaticFiles(directory=str(config.FRONTEND_DIR), html=True), name="frontend")
 
@@ -183,6 +194,27 @@ class StaticNoCache(BaseHTTPMiddleware):
 app.add_middleware(StaticNoCache)
 
 
+class CrossOriginIsolation(BaseHTTPMiddleware):
+    """COOP/COEP only where they are needed: the hosted LibreSprite editor.
+    Its Emscripten build uses pthreads, which need SharedArrayBuffer, which
+    browsers grant only to cross-origin isolated pages. Scoped to the
+    editor's wrapper page and its static folder so the rest of the app keeps
+    normal embedding semantics."""
+
+    PREFIXES = ("/libresprite-edit.html", "/libresprite/")
+
+    async def dispatch(self, request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith(self.PREFIXES):
+            response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+            response.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
+            response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        return response
+
+
+app.add_middleware(CrossOriginIsolation)
+
+
 class MCPBridge:
     """Pure-ASGI edge for /mcp (streamable HTTP, PLAN §9): Basic auth with
     the same account as REST, then hand the scope to the MCP session
@@ -195,6 +227,16 @@ class MCPBridge:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope.get("path", "") not in ("/mcp", "/mcp/"):
             return await self.app(scope, receive, send)
+        # Settings > Agent / MCP can close the endpoint outright. Checked
+        # before auth: while MCP is off nobody gets a challenge either. The
+        # stdio bridge lands here too, it only forwards to this URL.
+        if mcp_mode.mode() == "off":
+            body = b'{"detail":"MCP is disabled (Settings > Agent / MCP)"}'
+            await send({"type": "http.response.start", "status": 503,
+                        "headers": [(b"content-type", b"application/json"),
+                                    (b"content-length", str(len(body)).encode())]})
+            await send({"type": "http.response.body", "body": body})
+            return
         manager = mcpserver.CURRENT_MANAGER
         if manager is None:  # lifespan not up (or torn down): not ready
             body = b'{"detail":"MCP endpoint not started."}'

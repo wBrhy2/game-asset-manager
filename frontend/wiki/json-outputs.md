@@ -118,7 +118,8 @@ Empty scope = everything. Defaults:
  "emit_godot_events": true, "emit_godot_floorplan": true,
  "emit_codes": true, "emit_godot_codes": true,
  "emit_db_dump": false,
- "strict_finals": false, "prune": false, "respect_hand_edits": true}
+ "strict_finals": false, "prune": false, "respect_hand_edits": true,
+ "keep_package": false}
 ```
 
 - `resample`: `nearest` | `lanczos` | `bilinear`.
@@ -135,6 +136,11 @@ Empty scope = everything. Defaults:
   loaders in Reading exports from Godot, plus the code verifier in
   Redeemable codes). All five are on by default. Each checkbox
   on the Export screen keeps its value between visits.
+- `keep_package`: after the swap, save the whole package as
+  `output/.packages/run-<run_id>.zip`. The checkbox lives in the Saved
+  packages card, which lists saved packages for download or deletion.
+  Off by default. Independently, the current package is always
+  downloadable as one zip (`GET /api/export/archive`).
 
 ![Export screen with scope tree and options](img/r07-export-preview.png)
 

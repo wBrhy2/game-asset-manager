@@ -13,6 +13,14 @@
     {"slug": "scripts",      "file": "scripts.md",      "title": "Script runners"},
     {"slug": "mcp",          "file": "mcp.md",          "title": "MCP protocol"}
   ]},
+  {"group": "Editor plugins", "pages": [
+    {"slug": "blender-plugin",   "file": "blender-plugin.md",   "title": "Blender plugin"},
+    {"slug": "gimp-plugin",      "file": "gimp-plugin.md",      "title": "GIMP plugin"},
+    {"slug": "inkscape-plugin",  "file": "inkscape-plugin.md",  "title": "Inkscape plugin"},
+    {"slug": "krita-plugin",     "file": "krita-plugin.md",     "title": "Krita plugin"},
+    {"slug": "fontforge-plugin", "file": "fontforge-plugin.md", "title": "FontForge plugin"},
+    {"slug": "tiled-plugin",     "file": "tiled-plugin.md",     "title": "Tiled plugin"}
+  ]},
   {"group": "Operations", "pages": [
     {"slug": "ops",          "file": "ops.md",          "title": "Running & ops"},
     {"slug": "codes",        "file": "codes.md",        "title": "Redeemable codes"}

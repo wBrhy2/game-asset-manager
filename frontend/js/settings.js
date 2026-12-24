@@ -306,7 +306,7 @@ window.GAMSettings = (() => {
     const ed = el(`<div class="card"><h3>Image editor</h3>
       <p class="dim">What the pencil button on an asset opens. Saved on your
       account, so it follows you to other devices.</p>
-      <div class="row kinds">${[["prompt", "Ask each time"], ["piskel", "Piskel"], ["pixelorama", "Pixelorama"]].map(([k, l]) =>
+      <div class="row kinds">${[["prompt", "Ask each time"], ["piskel", "Piskel"], ["pixelorama", "Pixelorama"], ["libresprite", "LibreSprite"]].map(([k, l]) =>
         `<label class="kind-opt"><input type="radio" name="ed-pref" value="${k}" ${curEd === k ? "checked" : ""}> ${l}</label>`).join(" ")}</div>
       <p class="dim" id="ed-pref-note"></p></div>`);
     container.appendChild(ed);

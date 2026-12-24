@@ -92,7 +92,7 @@ class MePrefs(BaseModel):
     editor: str | None = None
 
 
-EDITOR_PREFS = ("prompt", "piskel", "pixelorama")
+EDITOR_PREFS = ("prompt", "piskel", "pixelorama", "libresprite")
 
 
 @router.patch("/api/users/me/prefs")

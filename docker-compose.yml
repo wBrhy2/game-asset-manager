@@ -59,6 +59,10 @@ services:
       # the app instead (single-container host-network installs).
       GAM_NAME: ${COMPOSE_PROJECT_NAME:-gam}
       GAM_MDNS_PORT: *host-port
+      # Shared secret for headless editor worker connections (editor-mcp
+      # plan). Empty disables the token path. The editor-worker service
+      # below gets the same value; never reuse an account password here.
+      GAM_EDITOR_WORKER_TOKEN: ${GAM_EDITOR_WORKER_TOKEN:-}
     volumes:
       # The library is a plain folder so files survive any DB loss.
       - ./library:/srv/gam/library
@@ -202,10 +206,59 @@ services:
       - remoteconf:/opt/gam/remote:ro
       - ./data/runtime:/opt/gam/runtime
 
+  # Headless editor pool (editor-mcp plan). Payload first, same pattern as
+  # remote-init: the CI image carries editor-worker/ and this one-shot
+  # copies it into a named volume, so a pasted compose file needs no repo
+  # checkout on the host.
+  editor-worker-init:
+    image: *gam-image
+    pull_policy: always
+    restart: "no"
+    command: ["/bin/sh", "-c", "mkdir -p /opt/gam/editor-worker && cp -r /srv/gam/editor-worker/. /opt/gam/editor-worker/"]
+    volumes:
+      - editorworkerconf:/opt/gam/editor-worker
+
+  # The browser half of the editor relay: GAM asks it to open hosted editor
+  # pages when no person has the asset open. Chromium comes from
+  # Playwright's public image, never the GAM image. One warm page, up to
+  # GAM_EDITOR_SESSIONS_MAX total, idle extras reaped after
+  # GAM_EDITOR_IDLE_REAP seconds. It reaches GAM over the default network
+  # (GAM_URL) and authenticates with the shared worker token, never an
+  # account password. Nothing is published; drop the two services to save
+  # the memory if you never edit headlessly.
+  editor-worker:
+    image: mcr.microsoft.com/playwright/python:v1.49.1-noble
+    pull_policy: missing
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_started
+      editor-worker-init:
+        condition: service_completed_successfully
+    environment:
+      GAM_URL: http://app:8420
+      GAM_EDITOR_WORKER_TOKEN: ${GAM_EDITOR_WORKER_TOKEN:-}
+      # uuid of the account the pool acts for (tab scopes are checked for
+      # it). Unset keeps the worker idle, the stack still starts.
+      GAM_EDITOR_WORKER_USER: ${GAM_EDITOR_WORKER_USER:-}
+      GAM_EDITOR_SESSIONS_MAX: ${GAM_EDITOR_SESSIONS_MAX:-4}
+      GAM_EDITOR_WARM: ${GAM_EDITOR_WARM:-1}
+      GAM_EDITOR_IDLE_REAP: ${GAM_EDITOR_IDLE_REAP:-120}
+    mem_limit: ${GAM_EDITOR_WORKER_MEM:-3g}
+    cpus: ${GAM_EDITOR_WORKER_CPUS:-2}
+    # Chromium needs more shared memory than Docker's 64 MB default
+    shm_size: 1g
+    volumes:
+      - editorworkerconf:/opt/gam/editor-worker:ro
+    command: ["python", "/opt/gam/editor-worker/worker.py"]
+
 volumes:
   # PLAN §38: the init service fills this from the image, the sidecar
   # mounts it read-only. No host folder to prepare, no app access.
   remoteconf:
+  # editor-mcp plan: the worker payload, filled by editor-worker-init and
+  # mounted read-only by editor-worker.
+  editorworkerconf:
 
 networks:
   # dedicated lane for the sidecar (§37): tailscale only, so the tunnel

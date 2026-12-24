@@ -35,12 +35,65 @@ window.GAMExport = (() => {
     catch (e) { /* private mode: state just won't persist */ }
   }
 
+  async function copyText(text, btn) {
+    try { await navigator.clipboard.writeText(text); }
+    catch (e) {
+      // LAN HTTP is not a secure context, so the async clipboard can be
+      // missing. The textarea fallback still works there.
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    const label = btn.textContent;
+    btn.textContent = "copied";
+    setTimeout(() => { btn.textContent = label; }, 1200);
+  }
+
+  function archiveName(res, fallback) {
+    const cd = res.headers.get("content-disposition") || "";
+    const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(cd);
+    try { return m ? decodeURIComponent(m[1]) : fallback; }
+    catch (e) { return fallback; }
+  }
+
+  async function downloadUrl(url, fallback) {
+    const res = await fetch(url, { credentials: "same-origin" });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        const j = await res.json();
+        detail = typeof j.detail === "string" ? j.detail
+          : (j.detail?.validation?.[0]?.message || j.detail?.permission || detail);
+      } catch (e) { /* no json body */ }
+      throw new Error(`${res.status}: ${detail}`);
+    }
+    const blob = await res.blob();
+    const href = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = archiveName(res, fallback);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(href), 4000);
+  }
+
   function renderScreen(container) {
     clearInterval(poll);
     container.innerHTML = "";
+    const outPath = (S.meta && S.meta.paths && S.meta.paths.output) || "output/";
     const head = el(`<div class="screen-head"><h2>Export</h2>
-      <span class="dim">output → <code>output/</code> (staged, diffed, swapped)</span></div>`);
+      <span class="dim">output → <code title="server path of the export folder">${esc(outPath)}</code></span>
+      <button class="ghost" id="copy-out" title="copy the output folder path">copy path</button>
+      <button class="ghost" id="dl-out" data-perm="export.run" title="download the current package as a .zip">⤓ package .zip</button>
+    </div>`);
     container.appendChild(head);
+    $("#copy-out", head).onclick = () => copyText(outPath, $("#copy-out", head));
+    $("#dl-out", head).onclick = () =>
+      downloadUrl("/api/export/archive", "gam-export.zip").catch(e => alert(e.message));
 
     const scopeBox = el(`<div class="card"><h3>Scope</h3>
       <div class="row"><button class="ghost" id="sel-all">all</button>
@@ -85,6 +138,19 @@ window.GAMExport = (() => {
     container.appendChild(optBox);
     const result = el(`<div class="card hidden" id="exp-result"></div>`);
     container.appendChild(result);
+    const pkgBox = el(`<div class="card"><h3>Saved packages</h3>
+      <label class="opt"><input type="checkbox" id="keep-pkg">
+        keep a downloadable .zip snapshot of this run (output/.packages)</label>
+      <p class="dim">Runs made with this checked leave a .zip snapshot in
+      <code>${esc(outPath)}/.packages/</code>. Download or delete them here.</p>
+      <div id="pkg-rows"></div></div>`);
+    container.appendChild(pkgBox);
+    const keepPkg = $("#keep-pkg", pkgBox);
+    keepPkg.checked = !!optState.keep_package;
+    keepPkg.onchange = () => {
+      optState.keep_package = keepPkg.checked;
+      saveOptState();
+    };
 
     function collect() {
       const subtab_ids = $all("#scope-tree input:checked").map(i => i.value);
@@ -95,6 +161,7 @@ window.GAMExport = (() => {
         options[i.value] = gated ? false : i.checked;
       });
       options.resample = $("#resample", optBox).value;
+      options.keep_package = $("#keep-pkg", pkgBox).checked;
       return { scope: { subtab_ids }, options };
     }
 
@@ -115,13 +182,24 @@ window.GAMExport = (() => {
         const box = $("#exp-result", container);
         box.classList.remove("hidden");
         box.innerHTML = "<h3>Export running…</h3>";
+        clearInterval(poll);
         poll = setInterval(async () => {
           const j = await api(`/api/jobs/${r.job_id}`).catch(() => null);
           if (!j) return;
           if (["queued", "claimed", "running"].includes(j.status)) return;
           clearInterval(poll);
-          box.innerHTML = `<h3>${j.status}</h3>` + (j.status === "succeeded"
-            ? renderSummary(j.result) : `<pre class="job-log">${esc(j.log || "")}</pre>`);
+          if (j.status !== "succeeded") {
+            box.innerHTML = `<h3>${j.status}</h3><pre class="job-log">${esc(j.log || "")}</pre>`;
+            return;
+          }
+          box.innerHTML = `<h3>${j.status}</h3>` + renderSummary(j.result, r.run_id);
+          const link = $(".pkg-get", box);
+          if (link) link.onclick = ev => {
+            ev.preventDefault();
+            downloadUrl(`/api/export/packages/${r.run_id}`, `run-${r.run_id}.zip`)
+              .catch(e => alert(e.message));
+          };
+          loadPackages();
         }, 2000);
       } catch (e) {
         const fe = e.fieldErrors?.();
@@ -129,17 +207,55 @@ window.GAMExport = (() => {
       }
     };
 
-    function renderSummary(s) {
+    function renderSummary(s, runId) {
       if (!s) return "";
+      const pkg = s.package && runId
+        ? `<li>package: <a href="#" class="pkg-get"><code>${esc(s.package.path.split("/").pop())}</code></a>
+           · ${fmtBytes(s.package.bytes)}</li>` : "";
       return `<ul class="sum">
         <li>written: <b>${s.written}</b> files</li>
         <li>added ${s.added} · changed ${s.changed}</li>
         <li>conflicts kept (hand-edited): ${s.conflicts?.length || 0}</li>
         <li>replaced files archived: ${s.archived?.length || 0}</li>
         <li>pruned: ${s.pruned?.length || 0}</li>
-        <li>warnings: ${s.warnings?.length || 0}</li>
+        <li>warnings: ${s.warnings?.length || 0}</li>${pkg}
         <li class="dim">output: ${esc(s.output || "")}</li></ul>`;
     }
+
+    async function loadPackages() {
+      const host = $("#pkg-rows", pkgBox);
+      try {
+        const list = await api("/api/export/packages");
+        if (!list.length) {
+          host.innerHTML = `<p class="dim">No saved packages yet.</p>`;
+          return;
+        }
+        host.innerHTML = `<table class="grid"><thead><tr><th>created</th>
+          <th>size</th><th>archive</th><th>actions</th></tr></thead>
+          <tbody></tbody></table>`;
+        const tb = $("tbody", host);
+        for (const p of list) {
+          const tr = el(`<tr><td>${esc(new Date(p.created_at).toLocaleString())}</td>
+            <td>${fmtBytes(p.bytes)}</td><td><code>${esc(p.name)}</code></td>
+            <td class="row"><button class="ghost pkg-dl" title="download this package">⤓</button>
+            <button class="danger pkg-del" data-perm="export.prune" title="delete this saved package">✕</button></td></tr>`);
+          $(".pkg-dl", tr).onclick = () =>
+            downloadUrl(`/api/export/packages/${p.run_id}`, p.name).catch(e => alert(e.message));
+          $(".pkg-del", tr).onclick = async () => {
+            if (!confirm(`Delete saved package ${p.name}?`)) return;
+            try { await api(`/api/export/packages/${p.run_id}`, { method: "DELETE" }); }
+            catch (e) { alert(e.message); }
+            loadPackages();
+          };
+          tb.appendChild(tr);
+        }
+        permFilter(host);
+      } catch (e) {
+        host.innerHTML = `<p class="error">${esc(e.message)}</p>`;
+      }
+    }
+    if (can("export.run")) loadPackages();
+    else $("#pkg-rows", pkgBox).innerHTML = `<p class="dim">Needs the export permission.</p>`;
 
     function showPreview() {
       const box = $("#exp-result", container);

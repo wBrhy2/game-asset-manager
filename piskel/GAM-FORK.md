@@ -11,7 +11,8 @@ route its saves into the library. Upstream: https://github.com/piskelapp/piskel
 
 | File | Change |
 |---|---|
-| `src/js/gam-bridge.ts` | NEW. The only GAM integration point: `window.GAM` with `loadModel`, `serialize`, `getSize`, a `download` hook the host assigns, and the `lastExport` layout slot. Also `saveToGam(piskel)` for the save paths below. |
+| `src/js/gam-bridge.ts` | NEW. The only GAM integration point: `window.GAM` with `loadModel`, `serialize`, `getSize`, the relay surface (`ops`, `executeOp`), a `download` hook the host assigns, and the `lastExport` layout slot. Also `saveToGam(piskel)` for the save paths below. |
+| `src/js/gam-editor-ops.ts` | NEW. The editor MCP relay ops: `status`, `set_pixels`, `fill_rect`, `fill_region`, `add_frame`, `remove_frame`, `add_layer`, `remove_layer`, `select`, `set_palette`, `undo`, `redo`, `export_png`, `save`. Pixel edits record one replayable history state. |
 | `src/js/main.ts` | Imports the bridge. |
 | `src/js/utils/FileUtils.ts` | `downloadAsFile` first asks the host's `download` hook. Returning true suppresses the browser download. |
 | `src/templates/settings/save.html` | The file-download section is titled SAVE TO GAM SERVER and gains a Save spritesheet as .png button next to Save as .piskel and Save frame as .png. The three actions sit in one `save-gam-actions` row. |

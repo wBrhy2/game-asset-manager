@@ -17,3 +17,11 @@ piskel/dest/
 # pixelorama fork build output and Godot import cache (built in the image)
 pixelorama/build/
 pixelorama/.godot/
+# blockbench fork build output (the editor is built in the Docker image)
+blockbench/node_modules/
+blockbench/dist/
+# the editor forks keep their own data/ folders (LibreSprite's build inputs)
+!libresprite/data
+# libresprite fork build output (the editor is built in the Docker image)
+libresprite/build/
+libresprite/emscripten/build/

@@ -47,6 +47,7 @@
       <button id="utilities-btn" class="ghost" aria-haspopup="menu"
               aria-expanded="false">Utilities ▾</button>
       <div id="utilities-menu" class="card hidden" role="menu">
+        <button class="screen-btn util-item" data-screen="agents">Agent / MCP</button>
         <button class="screen-btn util-item" data-screen="capabilities">Blueprints</button>
         <button class="screen-btn util-item" data-screen="reports" data-perm="report.view">Completion reports</button>
         <button class="screen-btn util-item" data-screen="export">Export</button>
@@ -75,7 +76,6 @@
       </div>
     </span>
     <div class="spacer"></div>
-    <span id="who" class="dim" title="signed-in account"></span>
     <button id="logout-btn" class="ghost">Sign out</button>
   </header>
 
@@ -144,6 +144,7 @@
   <main id="screen-jobs" class="screen hidden"></main>
   <main id="screen-codes" class="screen hidden"></main>
   <main id="screen-users" class="screen hidden"></main>
+  <main id="screen-agents" class="screen hidden"></main>
   <main id="screen-wiki" class="screen hidden"></main>
 </section>
 
@@ -203,6 +204,7 @@
 <script src="js/retention.js"></script>
 <script src="js/settings.js"></script>
 <script src="js/users.js"></script>
+<script src="js/agents.js"></script>
 <script src="js/marked.min.js"></script>
 <script src="js/wiki.js"></script>
 <script src="js/search.js"></script>

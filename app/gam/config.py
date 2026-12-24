@@ -5,6 +5,7 @@ APP_DIR = Path(__file__).resolve().parent.parent          # .../app
 PROJECT_DIR = APP_DIR.parent                              # the gam/ folder
 MIGRATIONS_DIR = APP_DIR / "migrations"
 FRONTEND_DIR = PROJECT_DIR / "frontend"
+SKILL_DIR = PROJECT_DIR / "skill"      # shipped agent skill, served at /skill/
 
 
 def _path_env(name: str, default: str) -> Path:

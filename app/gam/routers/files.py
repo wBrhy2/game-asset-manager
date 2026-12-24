@@ -171,7 +171,8 @@ async def upload_file(request: Request, asset_id: str,
         data = await file.read()
         filename = file.filename or "upload"
         content_type = file.content_type or ""
-    if len(data) > 25 * 1024 * 1024:
+    if file is not None and len(data) > 25 * 1024 * 1024:
+        # documents (file is None) were already capped per kind by kind_of
         raise Invalid([{"field": "file", "code": "too_large", "message": "max 25 MB per upload"}])
     if not data:
         raise Invalid([{"field": "file", "code": "empty", "message": "empty upload"}])
@@ -715,6 +716,42 @@ def version_delete(asset_id: str, label: str, request: Request):
         trashed = fsstore.trash_paths(paths, f"version-{ctx['name']}-{label}")
     return {"ok": True, "label": label,
             "library_trashed_to": str(trashed) if trashed else None}
+
+
+class VersionsDeleteBody(BaseModel):
+    labels: list[str]
+
+
+@router.delete("/api/assets/{asset_id}/versions")
+def versions_delete(asset_id: str, body: VersionsDeleteBody, request: Request):
+    """Trash SEVERAL archived versions in one locked pass (the manager's
+    multi-select). Same rules as the single delete: one unknown label
+    refuses the whole request before any file moves, and numbers are never
+    renumbered (the next save is the highest REMAINING + 1)."""
+    scopes.require_request(request, scopes.tab_of_asset(asset_id), "edit")
+    labels = list(dict.fromkeys(body.labels or []))
+    if not labels:
+        raise Invalid([{"field": "labels", "code": "empty",
+                        "message": "name at least one version"}])
+    for label in labels:
+        _label_ok(label)
+    with db.get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM assets WHERE id = %s FOR UPDATE", (asset_id,))
+        if not cur.fetchone():
+            raise Conflict("asset not found")
+        ctx, versions = uploads.versions_for_asset(cur, asset_id)
+        known = {e["label"]: e for e in versions}
+        missing = [label for label in labels if label not in known]
+        if missing:
+            raise Conflict(f"no archived version {', '.join(missing)} for this asset")
+        trashed = {}
+        for label in labels:
+            entry = known[label]
+            paths = [fsstore.resolve(rel) for rel in
+                     (entry["path"], entry["original_path"], entry["source_path"]) if rel]
+            moved = fsstore.trash_paths(paths, f"version-{ctx['name']}-{label}")
+            trashed[label] = str(moved) if moved else None
+    return {"ok": True, "labels": labels, "trashed": trashed}
 
 
 class RetentionBody(BaseModel):

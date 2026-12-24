@@ -85,6 +85,8 @@ served without auth, and no data flows through them. Network posture: LAN only
 | POST | `/api/users` | `{username, password, perms?}` → 201. Bad name, short pw or unknown key → 422, a case-insensitive duplicate → 409 |
 | PATCH | `/api/users/{id}` | `{username?, password?, perms?}` (`users.manage`, demoting the last manager → 409) |
 | DELETE | `/api/users/{id}` | (`users.manage`, deleting the last manager → 409) |
+| GET | `/mcp.json` | public agent connection document: `{name, url, auth, mode, stdio, tools, skill_url, prompt, prompt_offline}`. `url` follows the request origin, `mode` is the live MCP switch (`off` \| `read_only` \| `full`), `tools` is the live MCP registry count, `stdio` is the bridge command. Carries no credentials |
+| GET | `/skill/{file}` | public read-only copy of the shipped `skill/` folder: `SKILL.md`, `godot-script-recipes.md`, `manifest-schema.md` |
 
 ### Tabs
 
@@ -137,10 +139,10 @@ served without auth, and no data flows through them. Network posture: LAN only
 | GET | `/api/remote/banner` | the narrow tunnel flag every signed-in account may read: `{active, hostname, url}` only, never the login URL. Drives the full-width banner in the shell |
 | GET | `/api/remote/enabled` | the remote-enrollment toggle (`{enabled}`), default off |
 | POST | `/api/remote/enabled` | flip the toggle, body `{"enabled": bool}`, `users.manage`. The resident sidecar reacts within ~5 s, no restart |
-| POST | `/api/assets/{id}/files` | multipart: `file` + `role` (`reference` or `final`) + optional `source` (text Piskel JSON) or `source_file` (binary editor document, `.pxo` or `.kra`), final only. ≤ 25 MB, PNG/JPEG/WebP/GIF/ICO/BMP decode-tested, working copy stored as PNG. `file` may be OMITTED when `source_file` is a document: the document is stored untouched as the final's original and flattened to its working PNG (the asset's one content). A final re-upload is non-destructive: the replaced working copy + original are RENAMED in place to `<name>-vN.*` siblings. The new upload takes the canonical names, and `approved` resets. The response row carries `version` (`vN`) when the save archived a previous one |
-| GET | `/api/assets/{id}/source` | the asset's editable document: the final's original when it is a document, else a legacy source row (Piskel JSON, Pixelorama `.pxo` or Krita `.kra`). `x-source-kind` names the format, 409 when there is none |
+| POST | `/api/assets/{id}/files` | multipart: `file` + `role` (`reference` or `final`) + optional `source` (text Piskel JSON) or `source_file` (binary editor document of any kind GAM knows), final only. ≤ 25 MB for images, per-kind caps for documents, PNG/JPEG/WebP/GIF/ICO/BMP decode-tested, working copy stored as PNG. `file` may be OMITTED when `source_file` is a document: the document is stored untouched as the final's original and flattened to its working PNG (the asset's one content) - a font renders a specimen, audio a waveform, a `.blend`/`.bbmodel` needs the PNG sent with it. A final re-upload is non-destructive: the replaced working copy + original are RENAMED in place to `<name>-vN.*` siblings. The new upload takes the canonical names, and `approved` resets. The response row carries `version` (`vN`) when the save archived a previous one |
+| GET | `/api/assets/{id}/source` | the asset's editable document: the final's original when it is a document, else a legacy source row. `x-source-kind` names the format (Piskel JSON, `.pxo`, `.kra`, `.blend`, `.aseprite`, `.bbmodel`, `.ttf`, `.wav`, ...), 409 when there is none |
 | GET | `/api/assets/{id}/source.png` | a flattened PNG framesheet of the document, one row of frames, for thumbnails and editors that cannot read the stored format. Headers carry `x-source-kind`, `x-frame-width`, `x-frame-height`, `x-frame-count`. When the document is the final's original, the final's working copy is already the render. 409 without a document, 422 when it cannot be rendered |
-| PUT | `/api/assets/{id}/source` | legacy source slot: save a document without touching the final, ≤ 25 MB, 422 when it is not a Piskel JSON, `.pxo` or `.kra` document. The previous source is archived as the next version first (identical bytes are a no-op), returns `{ok, path, kind, bytes, version}`. Editors now upload documents as finals instead |
+| PUT | `/api/assets/{id}/source` | legacy source slot: save a document without touching the final, 422 when it is not a document kind GAM knows (its per-kind cap applies). The previous source is archived as the next version first (identical bytes are a no-op), returns `{ok, path, kind, bytes, version}`. Editors now upload documents as finals instead |
 | DELETE | `/api/assets/{id}/source` | clear a legacy source (the file goes to `.deleted/`, the `-vN` trail stays) |
 | GET | `/api/assets/{id}/retention` | `{global, override, effective}` version-retention policies (override null = inherit) |
 | PUT | `/api/assets/{id}/retention` | `{retention: {...}\|null}` sets or clears this asset's override, then applies it. `files.write` to widen, `files.delete` when the change may purge |
@@ -155,6 +157,44 @@ served without auth, and no data flows through them. Network posture: LAN only
 | GET | `/api/assets/{id}/versions/{label}/source` | the stored document of that version, 409 when none |
 | POST | `/api/assets/{id}/versions/{label}/restore` | make vN current again: the current content it replaces is archived as the next `-vN`, the archive is copied back (nothing is moved or destroyed). A document-only version restores the document and leaves the game art |
 | DELETE | `/api/assets/{id}/versions/{label}` | trash ONE version (its game art, original and source) to `.deleted/`. No renumbering: the next save is max+1 |
+| DELETE | `/api/assets/{id}/versions` | bulk trash: body `{"labels": ["v1", "v3"]}`. One unknown label refuses the whole request (409) before any file moves; duplicates collapse; returns `{ok, labels, trashed}` |
+| POST | `/api/assets/{id}/raster` | `{ops: [{op, args?}], save?}` server-side bulk image edits on the asset's current game art, no browser. Ops: `resize {w,h,nearest?}`, `crop {x,y,w,h}`, `scale {factor}` (nearest), `flip {axis: h\|v}`, `rotate90` (clockwise), `recolor {from,to}` (exact RGBA hex), `palette_map {palette: ["#rrggbb", ...]}` (nearest colour, alpha kept, transparent pixels stay), `split_frames {frame_w,frame_h,direction}` and `compose_frames` (sheet to frames and back, `direction` h row-major or v column-major), `add_frame {index}` (blank), `trim {transparent?}`. Strict: unknown ops or args, mistyped values, sizes over 8192 px and empty results are 422. `save=false` returns `{count, frames: [{width,height,bytes,png_base64}], ...}` with the single frame's fields also at top level. `save=true` uploads the one result as the new final (the previous one is version-archived, needs `files.write`) and returns `{ok, asset_id, saved, width, height, bytes, file}`. Preview needs view access |
+
+### Editors
+
+The relay drives a hosted editor page over one WebSocket. Mutations need
+`editor.control`, and a save also needs `files.write` because it writes
+through the upload pipeline. Reads stay open.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/editor/sessions` | connected editor pages: `[{asset_id, editor, role, user_id, username, ops, pending, connected_s}]` |
+| POST | `/api/editor/{asset_id}/open` | focus the asset's page (sends it `{"t":"open","asset"}`). Body `{editor?}` names the expected editor, 409 when another one is connected. 409 with the session list when nothing is connected |
+| POST | `/api/editor/{asset_id}/edit` | `{ops: [{op, args?}], mode?}` sends one op batch. `mode`: `auto` (live page first), `live` or `headless` (a worker page). Returns `{ok, asset_id, editor, role, result}`. 409 without a session or for an op the page does not advertise, 504 when the page stays silent for 30 s (`GAM_EDITOR_TIMEOUT`), 502 when the editor fails the op |
+| GET | `/api/editor/{asset_id}/png` | asks the page for `export_png`, returns JSON `{asset_id, editor, png_base64, bytes}` (never a binary body). 409 without a session |
+| POST | `/api/editor/{asset_id}/save` | asks the page to save, then uploads the bytes like `POST /api/assets/{id}/files`: a PNG signature becomes the game art, a document the final's original. Returns `{ok, asset_id, kind: png\|document, file}` |
+
+`/ws/editor` is the page side of the same relay. The GAM session cookie
+authenticates it and the first frame is
+`{"t":"hello","editor","asset","ops","role"}` (`role`: `live` or
+`worker`), answered by `{"t":"ready",...}`. GAM sends
+`{"t":"op","id","ops"}` and the page answers
+`{"t":"result","id","ok","result"|"error"}` or, for `export_png`,
+`{"t":"png","id","data"}`. A `{"t":"ping"}` heartbeat goes out after 15 s
+of silence and three unanswered pings close the socket. Close codes:
+4401 anonymous, 4400 bad hello or non-JSON frame, 4403 no access to the
+asset's tab, 4408 heartbeat lost. The full protocol is in
+[MCP protocol](mcp.md).
+
+A headless worker authenticates with the shared secret in
+`GAM_EDITOR_WORKER_TOKEN` instead of a cookie, sent as
+`Authorization: Bearer <token>` or `?token=<token>`. A token connection
+may only register `role: worker`, and its hello must name the account it
+acts for, `"user_id": "<uuid>"`. The session belongs to that user, so tab
+scopes are checked for them. An empty `asset` is allowed for a pool
+controller: it advertises editor names in `ops` and receives `open`
+frames. An invalid token closes 4401 even when a cookie rides along, and
+an empty or unset variable disables the path.
 
 ### Search
 
@@ -253,7 +293,7 @@ keeps a private key in GAM.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET/PUT | `/api/settings/{key}` | whitelist: `greying_rules` (rules validated against the predicate registry), `ui_prefs` (stored but unused, no client keys off it yet), `instance_display` (`{"display_name": "..."}` banner override: trimmed, max 80 chars, no control characters, empty clears back to the instance name), `floorplan_max_dim` (integer 1..1000, default 250: the floorplan grid cap per dimension) and `version_retention` (`{enabled, logic: any|all, rules: [{kind: count\|age, keep\|days, types: [final, source]}], max_mb}`, default keeps everything; saving an active policy queues a sweep job). Unknown key → 409. Writes need `settings.write`; a retention change that may purge more also needs `files.delete` |
+| GET/PUT | `/api/settings/{key}` | whitelist: `greying_rules` (rules validated against the predicate registry), `ui_prefs` (stored but unused, no client keys off it yet), `instance_display` (`{"display_name": "..."}` banner override: trimmed, max 80 chars, no control characters, empty clears back to the instance name), `floorplan_max_dim` (integer 1..1000, default 250: the floorplan grid cap per dimension), `mcp_mode` (`off` \| `read_only` \| `full`, default `full`: the MCP switch, see [MCP](mcp.md)) and `version_retention` (`{enabled, logic: any|all, rules: [{kind: count\|age, keep\|days, types: [final, source]}], max_mb}`, default keeps everything; saving an active policy queues a sweep job). Unknown key → 409. Writes need `settings.write`; a retention change that may purge more also needs `files.delete` |
 | POST | `/api/settings/greying-rules/preview` | `{rules}` → `{total, greyed, collapse}` live counts |
 | POST | `/api/bulk/reset-approved` | `{scope?, reset_files?, reset_caps?, confirm: "UNVERIFY"}` → 202 `{job_id, preview:{approved_files, approved_capabilities}}`, wrong confirm → 422 |
 
@@ -274,6 +314,10 @@ keeps a private key in GAM.
 | POST | `/api/export/run` | same body. Preflight errors → 422. Queues the export job, 202 `{job_id, run_id, warnings}`. `options.prune` needs `export.prune`, `options.emit_db_dump` needs `admin.backup` |
 | GET | `/api/export/runs?limit=N` | history with summaries |
 | GET | `/api/export/manifest` | record of the last completed export (`output/manifest.json`), `{}` before the first run |
+| GET | `/api/export/archive` | the current package (the whole `output/` tree, dot folders excluded) as one `.zip` download. 409 before the first export. Needs `export.run`, plus `admin.backup` when a `db-dump.json` is present |
+| GET | `/api/export/packages` | saved per-run package zips (`keep_package` runs), newest first: `{run_id, name, bytes, created_at}` |
+| GET | `/api/export/packages/{run_id}` | download one saved package (404 when unknown; the db-dump gate applies) |
+| DELETE | `/api/export/packages/{run_id}` | delete one saved package (needs `export.prune`) |
 
 ### Templates
 

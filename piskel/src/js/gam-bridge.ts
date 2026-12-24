@@ -12,10 +12,18 @@
  *   false to keep the normal browser download (exports stay native).
  * - publishFinal: assigned by the host. The save menu's "Save spritesheet as .png"
  *   renders the framesheet and hands it over as the asset's new final art.
+ * - ops and executeOp: the editor MCP relay surface. The host page forwards
+ *   ops from GAM and advertises exactly the names in ops. The implementation
+ *   lives in gam-editor-ops.ts.
  *
  * Keep GAM-specific code in this file so upstream updates stay mergeable.
  */
 import { app } from "@/app";
+import {
+  EDITOR_OPS,
+  type EditorOpOutcome,
+  executeEditorOp
+} from "@/gam-editor-ops";
 import type { Piskel } from "@/model/Piskel";
 import { RenderedFrame } from "@/model/frame/RenderedFrame";
 import { PiskelRenderer } from "@/rendering/PiskelRenderer";
@@ -29,17 +37,30 @@ import { Serializer } from "@/utils/serialization/Serializer";
 
 type DownloadHook = (content: Blob, filename: string) => boolean;
 
-export interface GamBridge {
+export type GamBridge = {
   ready: boolean;
+  ops: string[];
   download?: DownloadHook;
   publishFinal?: (pngDataUrl: string) => void;
   loadModel(json: string): Promise<void>;
   serialize(): string;
   getSize(): { width: number; height: number; frames: number };
-}
+  executeOp(
+    op: string,
+    args?: Record<string, unknown>
+  ): Promise<EditorOpOutcome>;
+};
 
 const gam: GamBridge = {
   ready: false,
+  ops: EDITOR_OPS,
+
+  executeOp(
+    op: string,
+    args?: Record<string, unknown>
+  ): Promise<EditorOpOutcome> {
+    return executeEditorOp(op, args);
+  },
 
   loadModel(json: string): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -105,7 +126,11 @@ export function setSheetColumns(columns: number | null): void {
 }
 
 /** Piskel's best-fit column count, the export panel's default layout. */
-export function bestFitColumns(frames: number, width: number, height: number): number {
+export function bestFitColumns(
+  frames: number,
+  width: number,
+  height: number
+): number {
   if (!frames || !width || !height) {
     return 1;
   }
@@ -145,7 +170,9 @@ export function saveFinalPng(columns?: number): boolean {
     return false;
   }
   const renderer = new PiskelRenderer(controller);
-  const canvas = renderer.renderAsCanvas(columns && columns > 0 ? columns : undefined);
+  const canvas = renderer.renderAsCanvas(
+    columns && columns > 0 ? columns : undefined
+  );
   host.publishFinal(canvas.toDataURL("image/png"));
   return true;
 }
@@ -160,11 +187,14 @@ export function saveCurrentFramePng(): boolean {
   if (!controller || !host?.publishFinal) {
     return false;
   }
-  const merged = LayerUtils.mergeFrameAt(controller.getLayers(),
-                                         controller.getCurrentFrameIndex());
-  const canvas = merged instanceof RenderedFrame
-    ? CanvasUtils.createFromImage(merged.getRenderedFrame())
-    : FrameUtils.toImage(merged);
+  const merged = LayerUtils.mergeFrameAt(
+    controller.getLayers(),
+    controller.getCurrentFrameIndex()
+  );
+  const canvas =
+    merged instanceof RenderedFrame
+      ? CanvasUtils.createFromImage(merged.getRenderedFrame())
+      : FrameUtils.toImage(merged);
   host.publishFinal(canvas.toDataURL("image/png"));
   return true;
 }

@@ -2,8 +2,8 @@
 
 ## Compose stack
 
-`docker-compose.yml` is the product file. Six services ship in every
-`up`, including two one-shot setup services:
+`docker-compose.yml` is the product file. Eight services ship in every
+`up`, including three one-shot setup services:
 
 | Service | Image | Notes |
 |---|---|---|
@@ -13,6 +13,8 @@
 | `mdns` | same CI image | **never builds**, `network_mode: host`, no volumes. The announcer sidecar announces `gam-<stack>.local`. Silence it with `GAM_MDNS=off` or by dropping the service |
 | `remote-init` | same CI image | one-shot: copies the Tailscale entry script from the image into the `remoteconf` named volume. No host folder to prepare |
 | `tailscale` | `tailscale/tailscale:stable` | starts with every `up`, **inert until two consents hold**: hardened passwords and the Settings toggle. The collaborator sidecar joins YOUR tailnet and serves the app over TLS, with no host port, no shipped keys and no host file to create |
+| `editor-worker-init` | same CI image | one-shot: copies the headless editor payload from the image into the `editorworkerconf` named volume |
+| `editor-worker` | `mcr.microsoft.com/playwright/python` | headless Chromium pages for the editor relay, no published port. Inert until a worker token and acting account are set (see below) |
 
 First launch needs no host setup. `init-permissions` runs the script
 baked into the image at `remote/ensure-permissions.sh` before the app
@@ -73,6 +75,12 @@ its YAML do not reach the repo's folders. Use absolute paths.
 | `APP_UID` / `APP_GID` | `1000` / `1000` | host user that owns the bind folders. `init-permissions` gives the folders to this user and the app runs as it. Set these when your account is not uid 1000 |
 | `REPAIR_OWNERSHIP` | `1` | `0` skips the first-launch ownership repair walk under `library/`, `output/` and the runtime folder |
 | `PROJECT_MODE` | `2775` | mode `init-permissions` sets on the top data folders |
+| `GAM_EDITOR_WORKER_TOKEN` | empty | shared secret for headless editor worker connections. Set the same value on the app and the worker. Empty disables the token path |
+| `GAM_EDITOR_WORKER_USER` | empty | uuid of the account the worker pool acts for. Empty keeps the worker idle |
+| `GAM_EDITOR_SESSIONS_MAX` | `4` | total headless editor pages. `0` disables headless editing |
+| `GAM_EDITOR_WARM` | `1` | warm editor pages kept ready |
+| `GAM_EDITOR_IDLE_REAP` | `120` | seconds before an idle extra editor page closes |
+| `GAM_EDITOR_WORKER_MEM` / `GAM_EDITOR_WORKER_CPUS` | `3g` / `2` | compose memory and CPU limits for the worker service |
 
 Sign-in defaults are a convenience for a LAN box. Sign in with the seed,
 then give the admin a real username and password: Utilities → Users (the app
@@ -279,6 +287,28 @@ meet the same accounts, permission keys, and script runners as a LAN
 colleague. Tailnet membership and app accounts are separate gates. Invite
 deliberately to both.
 
+## Headless editor workers
+
+An agent can edit an asset even when no person has it open in a page. The
+`editor-worker` service runs headless Chromium, and the app asks it to
+open a hosted editor page for an asset when the relay needs one:
+`editor_edit` with `mode: headless`, or `open_in_editor` when nothing is
+connected. Sessions are browser pages in one browser process, never
+containers, so GAM needs no Docker socket.
+
+The worker authenticates with `GAM_EDITOR_WORKER_TOKEN`, a shared secret
+the app reads too, never an account password. It acts for the account in
+`GAM_EDITOR_WORKER_USER`, so tab scopes are checked for that account:
+give it access to the tabs it must edit. Both values are empty by default,
+and the worker then waits doing nothing. The token grants the reach of
+every account it names, so treat it like the database password.
+
+One page stays warm, and up to `GAM_EDITOR_SESSIONS_MAX` run at once. A
+page idle longer than `GAM_EDITOR_IDLE_REAP` seconds closes, and the warm
+count is restored. The knobs are in the environment table above.
+Dropping the two worker services leaves the relay working for pages a
+person has open.
+
 ## The image
 
 `python:3.12-slim` + FastAPI/psycopg2/Pillow/httpx + the `mcp` SDK (the
@@ -289,9 +319,9 @@ project, the frontend shell, and two editor forks built into the image:
 Piskel from `piskel/` in a `node:22-slim` stage (static output lands in
 `frontend/piskel/`, Node never ships) and Pixelorama from `pixelorama/` in
 a Godot stage (the web export lands in `frontend/pixelorama/`, the build
-toolchain never ships). `app/`, `frontend/`, and `remote/` are COPYed in.
-The GAM frontend itself has no build step. The CI image does not carry
-`scripts/`.
+toolchain never ships). `app/`, `frontend/`, `remote/` and
+`editor-worker/` are COPYed in. The GAM frontend itself has no build
+step. The CI image does not carry `scripts/`.
 
 ## GitLab CI
 

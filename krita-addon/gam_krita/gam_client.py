@@ -110,6 +110,10 @@ class GamClient:
     def asset(self, asset_id):
         return self._json("GET", f"/api/assets/{asset_id}")
 
+    def files(self, asset_id):
+        """The asset's files rows (game art, references, ...)."""
+        return self._json("GET", f"/api/assets/{asset_id}/files") or []
+
     def file_raw(self, file_id):
         """The bytes of one files row (a final or reference image)."""
         status, _head, data = self._request("GET", f"/api/files/{file_id}/raw")
@@ -169,6 +173,20 @@ class GamClient:
         if status not in (200, 201):
             raise GamError(_detail(data, status), status)
         return json.loads(data) if data else {}
+
+    def upload_document(self, asset_id, data, filename="document.bin"):
+        """Send a document as the asset's content (no separate image): the
+        server stores the bytes and derives its working PNG (a font
+        specimen, a waveform, ...)."""
+        body, ctype = multipart(
+            {"role": "final"},
+            {"source_file": (filename, data, "application/octet-stream")})
+        status, _head, out = self._request(
+            "POST", f"/api/assets/{asset_id}/files", body,
+            {"Content-Type": ctype})
+        if status not in (200, 201):
+            raise GamError(_detail(out, status), status)
+        return json.loads(out) if out else {}
 
     # ------------------------------------------------------------ others
     def rename_asset(self, asset_id, name):

@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
-from . import config, db, perms
+from . import config, db, mcp_mode, perms
 
 COOKIE_NAME = "gam_session"
 COOKIE_MAX_AGE = 30 * 24 * 3600
@@ -85,6 +85,22 @@ def get_user_by_token(token: str) -> Optional[dict]:
     try:
         with db.get_conn() as conn, conn.cursor() as cur:
             cur.execute(f"SELECT {_COLS} FROM users WHERE sess = %s", (token,))
+            r = cur.fetchone()
+    except psycopg2.Error:
+        return None
+    if not r:
+        return None
+    return {"id": str(r[0]), "username": r[1], "perms": list(r[2] or []),
+            "must_change": r[3], "all_tabs": bool(r[4])}
+
+
+def get_user_by_id(user_id: str) -> Optional[dict]:
+    """Resolve an account by uuid. Worker connections act for a named user
+    (GAM_EDITOR_WORKER_TOKEN), so their scopes are checked against this row."""
+    try:
+        with db.get_conn() as conn, conn.cursor() as cur:
+            cur.execute(f"SELECT {_COLS} FROM users WHERE id::text = %s",
+                        (str(user_id),))
             r = cur.fetchone()
     except psycopg2.Error:
         return None
@@ -199,6 +215,17 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return JSONResponse(
                 status_code=401,
                 content={"detail": "Authentication required."},
+            )
+        # MCP mode read_only (Settings > Agent / MCP): tools keep their reads
+        # but every mutation is refused, whoever the account is. Only the
+        # marker mcpserver._client sets is affected, so plain REST clients
+        # are untouched.
+        if (mcp_mode.MARKER_HEADER in request.headers
+                and request.method not in ("GET", "HEAD")
+                and mcp_mode.mode() == "read_only"):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "MCP is in read-only mode"},
             )
         needed = perms.required_perm(request.method, path)
         if needed is not None and not perms.covers(user["perms"], needed):

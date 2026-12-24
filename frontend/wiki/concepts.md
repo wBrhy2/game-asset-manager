@@ -33,7 +33,9 @@
   source is asset content like any other (it flattens to PNG whenever a
   preview is needed). The asset row's `versions:` strip cycles the preview
   through them, restores any one (the current content is archived as the
-  next version first) or trashes just that one. Numbers are never reused
+  next version first) or trashes just that one. Its `manage` button opens
+  the same trail as a thumbnail grid where several versions can be
+  selected and trashed together. Numbers are never reused
   downward: the next save is the highest + 1.
 - Retention can trim the trail (Settings, Version retention, with a per-asset
   override from the versions strip): keep rules by count and age, optionally
@@ -142,21 +144,23 @@ game art image against the current grid and fills `Frame size` for you.
 
 ![Vertical strip with direction set](img/m11b-strip-direction.png)
 
-### Pixel editing in Piskel and Pixelorama
+### Pixel editing in Piskel, Pixelorama and LibreSprite
 
-The game art row's pencil opens the asset in one of two pixel-art editors
-served by the same app: Piskel at `/piskel-edit.html?asset=<id>` or
-Pixelorama at `/pixelorama-edit.html?asset=<id>`. With no default set, a
-dialog asks which one each time. The Image editor card in Settings stores a
-default per account (ask each time, Piskel or Pixelorama), so it follows you
-to other devices. The `+ new` button in the game art header is always there,
-even on an asset with no files yet: it opens the same chooser, and the
-editor starts a blank canvas at the asset's target size (32x32 when unset).
+The game art row's pencil opens the asset in one of the pixel-art editors
+served by the same app. Piskel lives at `/piskel-edit.html?asset=<id>`,
+Pixelorama at `/pixelorama-edit.html?asset=<id>` and LibreSprite at
+`/libresprite-edit.html?asset=<id>`. With no default set, a dialog asks
+which one each time. The Image editor card in Settings stores a default per
+account (ask each time, Piskel, Pixelorama or LibreSprite), so it follows
+you to other devices. The `+ new` button in the game art header is always
+there, even on an asset with no files yet: it opens the same chooser, and
+the editor starts a blank canvas at the asset's target size (32x32 when
+unset).
 
 An asset has ONE content: the stored file. It can be a PNG, or an editor
-document (`.piskel`, `.pxo` or `.kra`) kept as-is with every layer, frame and
-palette. The server also renders a flattened PNG of it, which is what
-thumbnails and exports use.
+document (`.piskel`, `.pxo`, `.kra`, `.aseprite`, ...) kept as-is with every
+layer, frame and palette. The server also renders a flattened PNG of it,
+which is what thumbnails and exports use.
 
 - Each editor reads its own format: Piskel reads `.piskel`, Pixelorama reads
   `.pxo`. When the stored document is another format, the editor opens a
@@ -183,11 +187,23 @@ thumbnails and exports use.
 - After a spritesheet publish you are asked whether to update the sprite strip
   settings to match the saved sheet (frame size, count, rows).
 
+Agents can drive an open editor page too. The GAM MCP server carries the
+`editor_*` tools, and each open page connects to GAM over `/ws/editor` with
+the session cookie. An agent then runs ops (pixel edits, frame and layer
+changes, palette, undo) against that page, and every edit goes through the
+editor's own undo. The tool list is in mcp.md.
+
 Both editors are forks kept in `piskel/` and `pixelorama/` and built into the
 image, so neither toolchain is needed on your machine. GAM is normally served
 over plain HTTP on the LAN, where Pixelorama runs without audio (browsers only
 expose the audio worklet in a secure context). Reach GAM over HTTPS or
 localhost and sound works too.
+
+Blockbench is the hosted 3D editor, offered by the same pencil. It reads
+`.bbmodel` documents, and any other stored format starts a new project. It
+saves the document back, and its "publish preview as game art" uploads the
+rendered PNG together with the model in one request. Its File menu carries
+the GAM actions.
 
 ### Desktop painting with Krita
 
@@ -207,6 +223,36 @@ The plugin adds GAM actions to Krita's menu:
 - **Rename asset** renames it in GAM (its files move with it), and **release
   checkout** frees the advisory lock. Closing the document releases it too.
 
+### 3D work in Blender
+
+Blender runs on your own machine too, and `blender-addon/` is its optional
+add-on. Install the zip from Preferences > Add-ons > Install from Disk, then
+set the server URL and your account once. Its GAM panel in the 3D viewport
+sidebar imports an asset's game art or reference image, optionally onto a
+sized plane. It saves back either a render as the asset's game art, with the
+current `.blend` as its document in one request, or the `.blend` alone as the
+document. Rename and release checkout work like Krita's.
+
+A `.blend` document is stored as-is: GAM cannot render it, so its tile
+thumbnail is the game art PNG that was saved with it.
+
+### Tiled, GIMP and Inkscape
+
+Three more optional desktop plugins live in the release, each with install
+steps in its own README:
+
+- `tiled-addon/` (File > GAM) imports an asset's image into your map
+  folder and uploads a rendered map as game art. Tiled's script engine has
+  no network API, so it drives `curl`. Keep curl installed.
+- `gimp-addon/` (GIMP 3, Image > GAM) opens an asset's document or image
+  and saves the current image back as game art.
+- `inkscape-addon/` (Extensions > GAM) uploads the drawing as game art and
+  inserts an asset's game art into the drawing. Its credentials come from
+  the environment or `~/.config/gam/config.json` (mode 600), never from the
+  dialog, because Inkscape remembers dialog values.
+- `fontforge-addon/` (Tools > GAM) opens a font asset's document and saves
+  the generated `.ttf` back; it reads the same credential file.
+
 ### Working together
 
 The asset screen refreshes itself: every few seconds it asks the server for a
@@ -218,7 +264,7 @@ Each asset row carries one lock chip. Opened in an editor, the asset is
 checked out for you (renewed while the editor window stays open, released
 when it closes). The chip reads "check out" when free and "🔒 name" while
 held. Clicking a held chip asks for confirmation and then cancels the
-check-out, whoever holds it - the holder is warned they may still be
+check-out, whoever holds it. The holder is warned they may still be
 editing. This is a soft lock: it coordinates people, it does not block
 saving, and it expires on its own two minutes after the last heartbeat.
 
@@ -389,7 +435,7 @@ the change to every floorplan using it, or split off a copy under a new
 unique key for this floorplan only. Its cells, edges and placements are
 repointed. Palettes and other plans keep the original. A linked
 asset is protected by `ON DELETE RESTRICT`: deleting it answers "in use by
-N floorplan object type(s): ..." until you unlink it.
+N floorplan object type(s)" until you unlink it.
 
 The plan size is capped per dimension by a Settings value (default
 250), and the JSON export carries no fixed small-plan assumption.

@@ -11,6 +11,11 @@
  */
 
 const assetId = new URLSearchParams(location.search).get("asset");
+/* Worker mode (the headless editor pool, editor-worker/): ?worker=1 means
+ * this page has no GAM session. The pool sets two cookies, the relay
+ * authenticates with the token, and documents arrive in open frames
+ * instead of the REST API. */
+const workerMode = new URLSearchParams(location.search).get("worker") === "1";
 const $ = (s) => document.querySelector(s);
 const { api, jget, blobImage, framesheetFromImage, offerStripSync, spriteName,
         holdCheckout, sourcePng } = window.EditorHost;
@@ -66,8 +71,31 @@ function editorReady() {
   });
 }
 
+/* One shared editor promise. Worker mode connects the relay first, so an
+ * open or op frame may arrive while the Godot editor is still booting. */
+let editorPromise = null;
+function ensureEditor() {
+  if (!editorPromise) {
+    editorPromise = editorReady().then((editor) => {
+      state.editor = editor;
+      return editor;
+    });
+  }
+  return editorPromise;
+}
+
+/* The worker's cookie values: the relay token and the account it acts for. */
+function workerCookie(name) {
+  const hit = document.cookie.split(";").map((s) => s.trim())
+    .find((s) => s.startsWith(name + "="));
+  if (!hit) return "";
+  const raw = hit.slice(name.length + 1);
+  try { return decodeURIComponent(raw); } catch { return raw; }
+}
+
 /* --------------------------------------------------------- save routing */
 async function saveSource(b64) {
+  if (workerMode) return;   // no session: agent save ops go over the relay
   if (!state.canWrite) return setStatus("read-only: this account cannot save", true);
   try {
     setStatus("saving to GAM...");
@@ -86,6 +114,7 @@ async function saveSource(b64) {
 }
 
 async function publishFinal(msg) {
+  if (workerMode) return;   // no session: agent save ops go over the relay
   if (!state.canWrite) return setStatus("read-only: this account cannot save", true);
   try {
     setStatus("saving game art...");
@@ -124,10 +153,191 @@ window.addEventListener("message", (e) => {
   else if (kind === "final") void publishFinal(msg);
 });
 
+/* ------------------------------------------------------- editor MCP relay */
+/* GAM routes agent ops here over /ws/editor (docs/plans/editor-mcp-plan.md).
+ * The socket is optional: a failed connection or a broken message must never
+ * take the editor page down. Reconnects use capped exponential backoff. */
+
+const relay = {
+  ws: null, timer: 0, attempts: 0, stopped: false,
+  queue: Promise.resolve()
+};
+
+function relaySend(msg) {
+  if (relay.ws && relay.ws.readyState === WebSocket.OPEN) {
+    relay.ws.send(JSON.stringify(msg));
+  }
+}
+
+function relaySchedule() {
+  if (relay.stopped) return;
+  // A late close of an old socket must not open a second one.
+  if (relay.ws && relay.ws.readyState <= WebSocket.OPEN) return;
+  const delay = Math.min(15000, 1000 * Math.pow(2, Math.min(relay.attempts, 6)));
+  relay.attempts += 1;
+  clearTimeout(relay.timer);
+  relay.timer = setTimeout(relayConnect, delay);
+}
+
+/* The op list GamBridge advertises as JSON (EDITOR_OPS on the GDScript side). */
+function editorOps() {
+  try {
+    const ops = JSON.parse((state.editor && state.editor.ops_json) || "[]");
+    return Array.isArray(ops) ? ops : [];
+  } catch {
+    return [];
+  }
+}
+
+/* Run a batch in order and stop at the first failure. Earlier ops of the
+ * batch stay applied, the editor's own undo reverts them. */
+async function runRelayOps(msg) {
+  const ops = Array.isArray(msg.ops) ? msg.ops : null;
+  if (!ops) {
+    relaySend({ t: "result", id: msg.id, ok: false, error: "no ops in message" });
+    return;
+  }
+  const results = [];
+  for (let i = 0; i < ops.length; i++) {
+    const entry = ops[i] || {};
+    let out;
+    try {
+      out = await state.editor.executeOp(entry.op, entry.args || {});
+    } catch (e) {
+      out = { ok: false, error: String((e && e.message) || e) };
+    }
+    if (!out || !out.ok) {
+      const error = (out && out.error) || "op failed";
+      relaySend({ t: "result", id: msg.id, ok: false,
+                  error: `${entry.op} (op ${i + 1}/${ops.length}): ${error}` });
+      return;
+    }
+    results.push(out.result);
+  }
+  relaySend({ t: "result", id: msg.id, ok: true,
+              result: results.length === 1 ? results[0] : results });
+}
+
+/* Worker open: no session means no REST, so the frame carries the bytes.
+ * GAM sends the .pxo source when Pixelorama reads it, else a PNG copy. */
+async function openFromRelay(msg) {
+  const doc = msg.document;
+  if (!doc) { setStatus("worker: open requested, no document stored"); return; }
+  const editor = await ensureEditor();
+  try {
+    const ext = (doc.ext || "").toLowerCase();
+    const name = doc.name || `worker (${assetId.slice(0, 8)})`;
+    if (ext === ".pxo") {
+      editor.loadProject(doc.data, name);
+    } else if (ext === ".png") {
+      const img = await blobImage(new Blob([b64ToBytes(doc.data)],
+                                           { type: "image/png" }));
+      editor.loadSpritesheet(doc.data, name, img.width, img.height);
+    } else {
+      setStatus(`worker: Pixelorama cannot open a ${doc.ext} document`, true);
+      return;
+    }
+    setStatus(`worker: opened ${name} (${ext})`);
+  } catch (e) {
+    setStatus(`worker: open failed: ${e.message}`, true);
+  }
+}
+
+function relayMessage(raw) {
+  let msg;
+  try { msg = JSON.parse(raw); } catch { return; }
+  if (!msg || typeof msg !== "object") return;
+  if (msg.t === "ping") { relaySend({ t: "pong" }); return; }
+  if (msg.t === "open") {
+    // Worker pages get their document here: no GAM session means no REST.
+    // Live pages read it at boot, and this page hosts one asset.
+    if (workerMode) {
+      relay.queue = relay.queue.then(() => openFromRelay(msg)).catch(() => {});
+    }
+    return;
+  }
+  if (msg.t === "op") {
+    // One op message at a time: a slow undo finishes before the next op.
+    relay.queue = relay.queue.then(async () => {
+      await ensureEditor();
+      return runRelayOps(msg);
+    }).catch(() => {});
+  }
+}
+
+function relayConnect() {
+  if (relay.stopped) return;
+  let ws;
+  try {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const token = workerMode ? workerCookie("gam_worker_token") : "";
+    const query = token ? `?token=${encodeURIComponent(token)}` : "";
+    ws = new WebSocket(`${proto}://${location.host}/ws/editor${query}`);
+  } catch {
+    relaySchedule();
+    return;
+  }
+  relay.ws = ws;
+  ws.onopen = () => {
+    relay.attempts = 0;
+    const hello = { t: "hello", editor: "pixelorama", asset: assetId,
+                    ops: editorOps(), role: workerMode ? "worker" : "live" };
+    if (workerMode) hello.user_id = workerCookie("gam_worker_user");
+    ws.send(JSON.stringify(hello));
+  };
+  ws.onmessage = (ev) => relayMessage(ev.data);
+  ws.onclose = () => {
+    if (relay.ws === ws) relay.ws = null;
+    relaySchedule();
+  };
+  ws.onerror = () => { /* onclose follows and reschedules */ };
+}
+
+function startRelay() {
+  try {
+    if (!("WebSocket" in window)) return;
+    // A worker registers before its editor boots, so GAM can hand it a
+    // document while the Godot runtime loads. Frames wait on ensureEditor().
+    if (!workerMode && (!state.editor ||
+        typeof state.editor.executeOp !== "function")) return;
+    window.addEventListener("pagehide", () => {
+      relay.stopped = true;
+      clearTimeout(relay.timer);
+      if (relay.ws) relay.ws.close();
+    });
+    relayConnect();
+  } catch (e) {
+    console.warn("editor relay not started:", e);
+  }
+}
+
 /* ---------------------------------------------------------------- startup */
+/* Worker boot: no GAM session, so no metadata, checkout or document reads.
+ * The relay joins as a worker and open frames deliver the content. */
+async function bootWorker() {
+  titleEl.textContent = `worker (${assetId.slice(0, 8)})`;
+  document.title = "GAM - worker editor";
+  hintEl.textContent = "worker session: GAM drives this page";
+  frameEl.classList.remove("hidden");
+  setStatus("loading Pixelorama...");
+  // The blank load goes first in the relay queue, so an open frame that
+  // arrives while the editor boots can never be overwritten by it.
+  relay.queue = ensureEditor().then((editor) => {
+    const c = document.createElement("canvas");
+    c.width = 32;
+    c.height = 32;
+    editor.loadSpritesheet(c.toDataURL("image/png").split(",")[1],
+                           `worker (${assetId.slice(0, 8)})`, 32, 32);
+    setStatus("worker session: waiting for a document");
+  }).catch(() => {});
+  startRelay();                     // register before the Godot editor boots
+  await relay.queue;
+}
+
 (async function boot() {
   try {
     if (!assetId) throw new Error("missing ?asset= in the URL");
+    if (workerMode) { await bootWorker(); return; }
     state.me = await jget("/api/users/me").catch(() => null);
     if (!state.me) throw new Error("sign in to GAM first - this page shares the app session");
     const perms = state.me.perms || [];
@@ -156,7 +366,8 @@ window.addEventListener("message", (e) => {
 
     frameEl.classList.remove("hidden");
     setStatus("loading Pixelorama...");
-    const editor = await editorReady();
+    state.editor = await ensureEditor();
+    const editor = state.editor;
 
     if (source) {
       editor.loadProject(bytesToB64(source), spriteName(assetId, state.asset));
@@ -188,6 +399,7 @@ window.addEventListener("message", (e) => {
                              spriteName(assetId, state.asset), w, h);
       setStatus(`new blank file ${w}x${h} - save it to start the document`);
     }
+    startRelay();
   } catch (e) {
     fail(e.message || String(e));
   }

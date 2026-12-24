@@ -97,6 +97,7 @@ output/
 ├── animations.json                     # approved strips + clips registry
 ├── db-dump.json                        # optional full relational dump
 ├── manifest.json                       # record of exactly what was written
+├── .packages/run-<run_id>.zip          # opt-in per-run snapshots (keep_package)
 ├── .staging/<stamp>/                   # in-flight export (removed after swap)
 └── .archive/<stamp>/                   # replaced / pruned previous versions
 ```
@@ -105,6 +106,11 @@ The pipeline (preflight → staging → diff → atomic swap) is described in
 [JSON structures](json-outputs.md). A divergence guard refuses to
 overwrite output files that were hand-edited since the last run, and
 replaced files move to `.archive/` instead of being deleted.
+
+The Export screen always shows this folder's path and can download the
+current package as one zip. With the `keep_package` option, each run also
+leaves a zip snapshot in `.packages/`, listed on the same screen for
+download or deletion. Everything stays on the same mounted drive.
 
 ## The recovery guarantee
 

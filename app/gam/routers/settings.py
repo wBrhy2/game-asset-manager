@@ -7,7 +7,8 @@ from fastapi import APIRouter, Body, Request
 from psycopg2.extras import Json
 from pydantic import BaseModel
 
-from .. import auth, db, floorplans, instance_display, retention, rules
+from .. import (auth, db, floorplans, instance_display, mcp_mode, retention,
+                rules)
 from ..deps import Conflict, Invalid
 from .jobs import enqueue
 
@@ -15,6 +16,7 @@ router = APIRouter()
 
 WHITELIST = {"greying_rules": "[]", "ui_prefs": "{}",
              "instance_display": "{}", "floorplan_max_dim": "250",
+             "mcp_mode": '"full"',
              "version_retention":
                  '{"enabled": true, "logic": "any", "rules": [], "max_mb": 0}'}
 
@@ -42,11 +44,15 @@ def get_setting(key: str):
 
 @router.put("/api/settings/{key}")
 def put_setting(key: str, request: Request,
-                value: dict | list | int = Body(...)):
+                value: dict | list | int | str = Body(...)):
     if key not in WHITELIST:
         raise Conflict("unknown settings key")
     if key == "floorplan_max_dim":
         problems = floorplans.validate_max_dim(value)
+        if problems:
+            raise Invalid(problems)
+    if key == "mcp_mode":
+        problems = mcp_mode.validate(value)
         if problems:
             raise Invalid(problems)
     if key == "greying_rules":

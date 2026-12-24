@@ -45,6 +45,58 @@ RUN mkdir -p /pixelorama/build/web \
 RUN sh /pixelorama/gam_web_patch.sh /pixelorama/build/web/index.html
 
 
+# --- Blockbench editor: our fork under blockbench/ is a JS app bundled with
+# esbuild; only the web bundle and its static tree ship ---
+FROM node:22-slim AS blockbench-build
+WORKDIR /blockbench
+COPY blockbench/package.json blockbench/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY blockbench/ ./
+RUN npm run build-web
+
+
+# --- LibreSprite editor: our fork under libresprite/ is a C++ app built for
+# the web with Emscripten, following upstream's own recipe (INSTALL.md). The
+# native build runs first: the web build reuses its generated sources and
+# data. The runtime uses pthreads, so the served page needs cross-origin
+# isolation (app/gam/main.py sends the headers only there). ---
+FROM debian:bookworm-slim AS libresprite-build
+ARG EMSDK_VERSION=6.0.10
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl git ninja-build python3 \
+        libarchive-dev libfreetype6-dev libgif-dev libjpeg-dev \
+        libpixman-1-dev libpng-dev libsdl2-dev libsdl2-image-dev \
+        libtinyxml2-dev libwebp-dev libx11-dev libxcursor-dev zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+# bookworm's cmake is too old (the project needs >= 4.1): mirror upstream CI
+RUN curl -fsSL -o /tmp/cmake.tar.gz \
+      https://github.com/Kitware/CMake/releases/download/v4.4.3/cmake-4.4.3-linux-x86_64.tar.gz \
+    && tar -xzf /tmp/cmake.tar.gz -C /usr/local --strip-components=1 \
+    && rm /tmp/cmake.tar.gz
+# emsdk BEFORE the source copy: this layer only depends on the base image and
+# EMSDK_VERSION, so a source change reuses it instead of re-downloading the
+# ~330 MB toolchain (a slow NAS link once ate the whole job timeout here).
+RUN git clone --depth 1 https://github.com/emscripten-core/emsdk.git /emsdk \
+    && cd /emsdk \
+    && ./emsdk install ${EMSDK_VERSION} \
+    && ./emsdk activate ${EMSDK_VERSION}
+COPY libresprite/ /libresprite/
+WORKDIR /libresprite
+RUN mkdir -p build && cd build \
+    && cmake -G Ninja -DCMAKE_BUILD_TYPE=Release .. \
+    && ninja libresprite
+# A fresh emsdk cache hits a port assertion on the first link; upstream CI
+# pre-builds the freetype port once (emscripten-core/emscripten#20204).
+# bash: emsdk_env.sh is written for it, and Docker's RUN uses /bin/sh.
+RUN bash -c ". /emsdk/emsdk_env.sh \
+    && printf 'int main(){}\n' > /tmp/dummy.c \
+    && emcc -O2 -sUSE_FREETYPE /tmp/dummy.c -o /tmp/dummy.js"
+RUN bash -c ". /emsdk/emsdk_env.sh \
+    && emcmake cmake -S emscripten -B emscripten/build -G Ninja \
+         -DCMAKE_BUILD_TYPE=Release \
+    && ninja -C emscripten/build"
+
+
 FROM python:3.12-slim
 
 # Link the published package to the public repo on GitHub (GHCR reads
@@ -78,6 +130,20 @@ COPY __version__.py .
 # app source
 COPY app/ app/
 COPY frontend/ frontend/
+# agent skill, served read-only at /skill/ and shipped for local loading
+COPY skill/ skill/
+
+# editor plugin sources, packaged for the Manual's plugin pages (below)
+COPY blender-addon/ blender-addon/
+COPY fontforge-addon/ fontforge-addon/
+COPY gimp-addon/ gimp-addon/
+COPY inkscape-addon/ inkscape-addon/
+COPY krita-addon/ krita-addon/
+COPY tiled-addon/ tiled-addon/
+RUN mkdir -p frontend/plugins \
+    && python -c "import shutil; \
+[shutil.make_archive('frontend/plugins/' + n + '-addon', 'zip', '.', n + '-addon') \
+ for n in ('blender', 'fontforge', 'gimp', 'inkscape', 'krita', 'tiled')]"
 
 # Piskel editor bundle (built above from piskel/), next to the GAM wrapper
 # page that hosts it (frontend/piskel-edit.html)
@@ -87,10 +153,29 @@ COPY --from=piskel-build /piskel/dest/prod frontend/piskel/
 # frontend/pixelorama-edit.html
 COPY --from=pixelorama-build /pixelorama/build/web frontend/pixelorama/
 
+# Blockbench editor web build (built above from blockbench/), next to
+# frontend/blockbench-edit.html. The static tree is upstream's; the bundle
+# and the GAM bridge plugin are the local parts.
+COPY --from=blockbench-build /blockbench/index.html \
+     /blockbench/favicon.png /blockbench/manifest.webmanifest \
+     /blockbench/assets /blockbench/css /blockbench/font /blockbench/icons \
+     /blockbench/lang /blockbench/lib /blockbench/themes \
+     /blockbench/plugins frontend/blockbench/
+COPY --from=blockbench-build /blockbench/dist/bundle.js frontend/blockbench/dist/
+
+# LibreSprite editor web build (built above from libresprite/), hosted by
+# frontend/libresprite-edit.html. The glob brings every runtime artifact
+# (js, wasm, data, and any pthread worker file).
+COPY --from=libresprite-build /libresprite/emscripten/build/libresprite.* frontend/libresprite/
+
 # tailscale sidecar payload (PLAN §38): the compose init service copies these
 # from the image into its own named volume, so a pasted compose YAML works on
 # any host with no ./remote folder to prepare first.
 COPY remote/ remote/
+
+# editor worker payload (editor-mcp plan): same pattern, the
+# editor-worker-init compose service fills its volume from /srv/gam/editor-worker
+COPY editor-worker/ editor-worker/
 
 # godot runner project (project.godot + canary.gd)
 RUN cp -r app/runner /srv/gam/runner

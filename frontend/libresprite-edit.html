@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GAM - edit in LibreSprite</title>
+<link rel="stylesheet" href="style.css">
+<script src="js/theme.js"></script>
+<style>
+  body.ls-body { margin: 0; overflow: hidden; background: #000; }
+  #ls-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 10;
+            display: flex; align-items: center; gap: 10px; padding: 6px 10px;
+            border-bottom: 1px solid var(--line); background: var(--panel);
+            min-height: 44px; box-sizing: border-box; }
+  #pe-title { font-weight: 600; }
+  #pe-status { font-size: 12px; }
+  #pe-status.error { color: var(--danger, #e5534b); }
+  #pe-hint { font-size: 12px; }
+  canvas.emscripten { position: fixed; top: 44px; left: 0; border: 0;
+                      display: block; width: 100vw;
+                      height: calc(100vh - 44px); background: #000;
+                      outline: none; }
+</style>
+</head>
+<body class="ls-body">
+<div id="ls-bar">
+  <span id="pe-title">LibreSprite</span>
+  <span id="pe-status"></span>
+  <span class="spacer" style="flex:1"></span>
+  <span id="pe-hint" class="dim">Open/Save As go through GAM · the document keeps its version trail</span>
+  <a class="ghost" href="/" id="pe-back">back to GAM</a>
+</div>
+<canvas id="canvas" class="emscripten" oncontextmenu="event.preventDefault()"
+        tabindex="-1"></canvas>
+<script>
+  // The Emscripten runtime reads this global before libresprite.js loads.
+  var canvas = document.getElementById("canvas");
+  var Module = {
+    canvas: canvas,
+    arguments: [],
+    // the editor's artifacts live under /libresprite/, the page at the
+    // root: without this the runtime asks for /libresprite.data (404)
+    locateFile: function (path) { return "libresprite/" + path; },
+    print: function (t) { console.log(t); },
+    printErr: function (t) { console.warn(t); },
+  };
+  window.Module = Module;
+</script>
+<script src="js/editor-host.js"></script>
+<script src="js/libresprite-edit.js"></script>
+<script async src="libresprite/libresprite.js"></script>
+</body>
+</html>

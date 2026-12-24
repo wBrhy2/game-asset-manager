@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<inkscape-extension xmlns="http://www.inkscape.org/namespace/inkscape/extension">
+  <name>Insert GAM game art</name>
+  <id>org.beacondark.gam.import</id>
+  <param name="asset" type="string" gui-text="Asset id">Paste the asset id from GAM's URL</param>
+  <effect needs-live-preview="false">
+    <object-type>all</object-type>
+    <effects-menu>
+      <submenu name="GAM"/>
+    </effects-menu>
+  </effect>
+  <script>
+    <command location="inx" interpreter="python">gam_import.py</command>
+  </script>
+</inkscape-extension>

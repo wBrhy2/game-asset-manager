@@ -12,3 +12,11 @@ piskel/node_modules/
 piskel/dest/
 pixelorama/build/
 pixelorama/.godot/
+blockbench/node_modules/
+blockbench/dist/
+libresprite/build/
+libresprite/emscripten/build/
+# the data/ rule above is for the runtime folder, but editor forks have their
+# own data/ directories (LibreSprite's pref.xml, fonts, palettes are build
+# inputs): re-include them
+!libresprite/data

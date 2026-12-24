@@ -41,10 +41,13 @@ PERMS: list[dict] = [
      "hint": "arbitrary code in the container"},
     {"key": "run.python", "label": "Run Python scripts", "group": "Runners",
      "hint": "arbitrary code in the container"},
+    {"key": "editor.control", "label": "Control hosted editors",
+     "group": "Editors",
+     "hint": "open, edit, read PNG and save through the editor relay"},
     {"key": "export.run", "label": "Run exports", "group": "Publish",
      "hint": "preview and jobs screen stay open to all"},
     {"key": "export.prune", "label": "Prune stale outputs", "group": "Publish",
-     "hint": "the prune option inside an export run"},
+     "hint": "the prune option inside an export run; deleting saved packages"},
     {"key": "settings.write", "label": "Settings & bulk un-verify",
      "group": "Admin", "hint": "greying rules, ui prefs, reset-approved"},
     {"key": "admin.rebuild", "label": "Rebuild & re-sync mirrors",
@@ -92,11 +95,17 @@ MUTATION_RULES: list[tuple[set, re.Pattern, Optional[str] | tuple]] = [
      "admin.rebuild"),
     ({"POST"}, re.compile(r"^/api/bulk/reset-approved$"), "settings.write"),
     ({"POST"}, re.compile(r"^/api/export/run$"), "export.run"),
+    # saved per-run package zips are export artifacts: deleting one is the
+    # same "manage outputs" key as pruning
+    ({"DELETE"}, re.compile(r"^/api/export/packages(/|$)"), "export.prune"),
     # runner jobs: any run key opens the route, the router demands the exact
     # runner the job actually uses
     ({"POST"}, re.compile(r"^/api/capability-values/[^/]+/run$"), _RUN_ANY),
     ({"POST"}, re.compile(r"^/api/jobs/render$"), _RUN_ANY),
     ({"POST"}, re.compile(r"^/api/jobs/[^/]+/cancel$"), _CANCEL_ANY),
+    # editor relay (docs/plans/editor-mcp-plan.md): driving a connected
+    # editor page. Reads (session list, PNG) stay open.
+    ({"POST"}, re.compile(r"^/api/editor(/|$)"), "editor.control"),
     # Review toggles ride the same PATCH bodies as content edits. The route
     # opens for either the area writer or a reviewer; the router splits the
     # supplied fields and demands review.approve only for the flag itself
@@ -122,6 +131,11 @@ MUTATION_RULES: list[tuple[set, re.Pattern, Optional[str] | tuple]] = [
      ("files.write", "files.delete")),
     # advisory edit locks (PLAN §66): a file-editing affordance
     ({"POST"}, re.compile(r"^/api/assets/[^/]+/checkout(/release)?$"), "files.write"),
+    # server-side raster edits (editor-mcp plan): the same POST previews
+    # (save=false, a read) or writes a new final (save=true, files.write).
+    # The router splits on the body after parsing, like the review PATCHes
+    # above. Must precede the generic assets write rule.
+    ({"POST"}, re.compile(r"^/api/assets/[^/]+/raster$"), None),
     # codes (PLAN §61): the narrow generate rules must come before the
     # generic write rule; reads are gated in required_perm below
     ({"POST"}, re.compile(r"^/api/codes/key-types/[^/]+/issue$"), "codes.generate"),
@@ -179,6 +193,11 @@ def required_perm(method: str, path: str) -> Optional[str | tuple]:
         return "users.manage"
     if method == "GET" and path.rstrip("/") == "/api/reports/completion":
         return "report.view"
+    # package archives can carry codes/dump material, so they follow the
+    # export key instead of being an open read
+    if method == "GET" and path.startswith(("/api/export/archive",
+                                            "/api/export/packages")):
+        return "export.run"
     # the Codes screen is gated as a whole; raw secret material is narrower
     if method == "GET" and path.startswith("/api/codes"):
         p = path.rstrip("/")
